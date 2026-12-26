@@ -1,17 +1,19 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mini_browser/domain/enums/browser_enums.dart';
+import 'package:mini_browser/ui/core/theme/browser_theme.dart';
 import 'package:mini_browser/ui/features/browser/view_models/browser_view_model.dart';
-import 'package:mini_browser/ui/features/browser/widgets/browser_address_bar.dart';
-import 'package:mini_browser/ui/features/browser/widgets/browser_bottom_bar.dart';
+import 'package:mini_browser/ui/features/browser/views/browser_library_screen.dart';
+import 'package:mini_browser/ui/features/browser/views/tab_switcher_screen.dart';
 import 'package:mini_browser/ui/features/browser/widgets/browser_error_view.dart';
-import 'package:mini_browser/ui/features/browser/widgets/browser_library_sheet.dart';
 import 'package:mini_browser/ui/features/browser/widgets/browser_progress_bar.dart';
 import 'package:mini_browser/ui/features/browser/widgets/browser_start_page.dart';
-import 'package:mini_browser/ui/features/browser/widgets/tab_switcher_sheet.dart';
+import 'package:mini_browser/ui/features/browser/widgets/browser_toolbar.dart';
 
-/// Main browser workspace composing address bar, tab stack, and bottom controls.
+/// Main browser workspace: Chrome-style top toolbar above the tab stack, with
+/// the start page and error page layered on top.
 class BrowserScreen extends StatefulWidget {
   const BrowserScreen({super.key, required this.viewModel});
 
@@ -22,10 +24,18 @@ class BrowserScreen extends StatefulWidget {
 }
 
 class _BrowserScreenState extends State<BrowserScreen> {
+  final FocusNode _omniboxFocus = FocusNode(debugLabel: 'omnibox');
+
   @override
   void initState() {
     super.initState();
     unawaited(widget.viewModel.initialize());
+  }
+
+  @override
+  void dispose() {
+    _omniboxFocus.dispose();
+    super.dispose();
   }
 
   void _handleMenuOption(BrowserMenuOption option) {
@@ -37,13 +47,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
       case BrowserMenuOption.toggleBookmark:
         unawaited(widget.viewModel.toggleBookmarkForActiveTab());
       case BrowserMenuOption.openBookmarks:
-        _openLibrarySheet(BrowserLibrarySection.bookmarks);
+        _openLibraryPage(BrowserLibrarySection.bookmarks);
       case BrowserMenuOption.openHistory:
-        _openLibrarySheet(BrowserLibrarySection.history);
+        _openLibraryPage(BrowserLibrarySection.history);
       case BrowserMenuOption.clearData:
         unawaited(_clearDataWithFeedback());
       case BrowserMenuOption.openSettings:
-        _openLibrarySheet(BrowserLibrarySection.settings);
+        _openLibraryPage(BrowserLibrarySection.settings);
     }
   }
 
@@ -66,32 +76,48 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   void _openTabSwitcher() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => ListenableBuilder(
-        listenable: widget.viewModel,
-        builder: (context, _) => TabSwitcherSheet(
-          tabs: widget.viewModel.tabs,
-          activeTabId: widget.viewModel.activeTab.id,
-          onSelectTab: widget.viewModel.switchTab,
-          onCloseTab: (id) => unawaited(widget.viewModel.closeTab(id)),
-          onCreateTab: () => unawaited(widget.viewModel.createTab()),
+    _omniboxFocus.unfocus();
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 220),
+        reverseTransitionDuration: const Duration(milliseconds: 160),
+        pageBuilder: (_, _, _) => ListenableBuilder(
+          listenable: widget.viewModel,
+          builder: (context, _) => TabSwitcherScreen(
+            tabs: widget.viewModel.tabs,
+            activeTabId: widget.viewModel.activeTab.id,
+            onSelectTab: widget.viewModel.switchTab,
+            onCloseTab: (id) => unawaited(widget.viewModel.closeTab(id)),
+            onCreateTab: () => unawaited(widget.viewModel.createTab()),
+          ),
         ),
+        transitionsBuilder: (_, animation, _, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: 0.94, end: 1).animate(curved),
+              child: child,
+            ),
+          );
+        },
       ),
     );
   }
 
-  void _openLibrarySheet(BrowserLibrarySection section) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => BrowserLibrarySheet(
-        viewModel: widget.viewModel,
-        initialSection: section,
-        onOpenUrl: (url) => unawaited(widget.viewModel.navigateToInput(url)),
+  void _openLibraryPage(BrowserLibrarySection section) {
+    _omniboxFocus.unfocus();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BrowserLibraryScreen(
+          viewModel: widget.viewModel,
+          section: section,
+          onOpenUrl: (url) => unawaited(widget.viewModel.navigateToInput(url)),
+        ),
       ),
     );
   }
@@ -101,107 +127,117 @@ class _BrowserScreenState extends State<BrowserScreen> {
     return ListenableBuilder(
       listenable: widget.viewModel,
       builder: (context, _) {
+        final scheme = Theme.of(context).colorScheme;
+
         if (!widget.viewModel.isInitialized) {
           return const Scaffold(
             body: Center(child: CircularProgressIndicator()),
           );
         }
 
-        final activeTab = widget.viewModel.activeTab;
-        final tabs = widget.viewModel.tabs;
+        final viewModel = widget.viewModel;
+        final activeTab = viewModel.activeTab;
+        final tabs = viewModel.tabs;
 
         return PopScope(
           canPop: !activeTab.canGoBack,
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop && activeTab.canGoBack) {
-              unawaited(widget.viewModel.executeCommand(NavigationCommand.back));
+              unawaited(viewModel.executeCommand(NavigationCommand.back));
             }
           },
-          child: Scaffold(
-            body: SafeArea(
-              bottom: false,
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-                    child: BrowserAddressBar(
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: BrowserTheme.systemOverlayStyle(scheme),
+            child: Scaffold(
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    BrowserToolbar(
                       tab: activeTab,
-                      isBookmarked: widget.viewModel.isActiveTabBookmarked,
-                      searchEngine: widget.viewModel.settings.searchEngine,
-                      privacyMode: widget.viewModel.settings.privacyMode,
+                      tabCount: viewModel.tabCount,
+                      isBookmarked: viewModel.isActiveTabBookmarked,
+                      searchEngine: viewModel.settings.searchEngine,
+                      privacyMode: viewModel.settings.privacyMode,
+                      focusNode: _omniboxFocus,
                       onSubmitted: (input) =>
-                          unawaited(widget.viewModel.navigateToInput(input)),
-                      onToggleBookmark: () => unawaited(
-                        widget.viewModel.toggleBookmarkForActiveTab(),
-                      ),
+                          unawaited(viewModel.navigateToInput(input)),
+                      onCommand: (command) =>
+                          unawaited(viewModel.executeCommand(command)),
                       onBurnSession: () =>
                           unawaited(_burnSessionWithFeedback()),
+                      onOpenTabSwitcher: _openTabSwitcher,
                       onMenuSelected: _handleMenuOption,
                     ),
-                  ),
-                  BrowserProgressBar(
-                    status: activeTab.status,
-                    progress: activeTab.progress,
-                  ),
-                  Expanded(
-                    child: Stack(
-                      children: [
-                        IndexedStack(
-                          index: widget.viewModel.activeIndex,
-                          children: [
-                            for (var i = 0; i < tabs.length; i++)
-                              widget.viewModel.buildTabView(i),
-                          ],
-                        ),
-                        if (activeTab.isHomePage)
-                          Positioned.fill(
-                            child: ColoredBox(
-                              color: Theme.of(context).colorScheme.surface,
-                              child: BrowserStartPage(
-                                searchEngine:
-                                    widget.viewModel.settings.searchEngine,
-                                privacyMode:
-                                    widget.viewModel.settings.privacyMode,
-                                bookmarks: widget.viewModel.bookmarks,
-                                history: widget.viewModel.history,
-                                onNavigate: (url) => unawaited(
-                                  widget.viewModel.navigateToInput(url),
-                                ),
-                                onOpenSettings: () => _openLibrarySheet(
-                                  BrowserLibrarySection.settings,
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (activeTab.status.hasError)
-                          Positioned.fill(
-                            child: BrowserErrorView(
-                              errorMessage: activeTab.errorMessage ??
-                                  "Noma'lum tarmoq xatosi",
-                              onRetry: () => unawaited(
-                                widget.viewModel.executeCommand(
-                                  NavigationCommand.reload,
-                                ),
-                              ),
-                              onGoHome: () => unawaited(
-                                widget.viewModel.executeCommand(
-                                  NavigationCommand.home,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
+                    // Chrome draws a hairline under the toolbar over web
+                    // content; the start page blends into the toolbar.
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: activeTab.isHomePage
+                          ? Colors.transparent
+                          : scheme.outlineVariant.withValues(alpha: 0.6),
                     ),
-                  ),
-                ],
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          IndexedStack(
+                            index: viewModel.activeIndex,
+                            children: [
+                              for (var i = 0; i < tabs.length; i++)
+                                viewModel.buildTabView(i),
+                            ],
+                          ),
+                          if (activeTab.isHomePage)
+                            Positioned.fill(
+                              child: ColoredBox(
+                                color: scheme.surface,
+                                child: BrowserStartPage(
+                                  searchEngine: viewModel.settings.searchEngine,
+                                  privacyMode: viewModel.settings.privacyMode,
+                                  bookmarks: viewModel.bookmarks,
+                                  history: viewModel.history,
+                                  onNavigate: (url) => unawaited(
+                                    viewModel.navigateToInput(url),
+                                  ),
+                                  onOpenSettings: () => _openLibraryPage(
+                                    BrowserLibrarySection.settings,
+                                  ),
+                                  onFocusSearch: _omniboxFocus.requestFocus,
+                                ),
+                              ),
+                            ),
+                          if (activeTab.status.hasError)
+                            Positioned.fill(
+                              child: BrowserErrorView(
+                                errorMessage: activeTab.errorMessage ??
+                                    "Noma'lum tarmoq xatosi",
+                                onRetry: () => unawaited(
+                                  viewModel.executeCommand(
+                                    NavigationCommand.reload,
+                                  ),
+                                ),
+                                onGoHome: () => unawaited(
+                                  viewModel.executeCommand(
+                                    NavigationCommand.home,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: BrowserProgressBar(
+                              status: activeTab.status,
+                              progress: activeTab.progress,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            bottomNavigationBar: BrowserBottomBar(
-              tab: activeTab,
-              tabCount: widget.viewModel.tabCount,
-              onCommand: (cmd) =>
-                  unawaited(widget.viewModel.executeCommand(cmd)),
-              onOpenTabSwitcher: _openTabSwitcher,
             ),
           ),
         );

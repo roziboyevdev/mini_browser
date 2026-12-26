@@ -150,6 +150,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(viewModel.history.length, 1);
 
+    // The bookmark star lives in the overflow menu's action row, as in Chrome.
+    await tester.tap(find.byKey(const ValueKey<String>('browser_menu_btn')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey<String>('bookmark_toggle_btn')));
     await tester.pumpAndSettle();
     expect(viewModel.isActiveTabBookmarked, isTrue);
