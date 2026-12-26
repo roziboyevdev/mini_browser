@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:mini_browser/domain/abstractions/browser_engine.dart';
 import 'package:mini_browser/domain/abstractions/session_policy.dart';
@@ -7,6 +9,8 @@ import 'package:mini_browser/domain/abstractions/storage_repositories.dart';
 import 'package:mini_browser/domain/enums/browser_enums.dart';
 import 'package:mini_browser/domain/events/browser_navigation_event.dart';
 import 'package:mini_browser/domain/models/browser_models.dart';
+import 'package:mini_browser/domain/models/device_profile.dart';
+import 'package:mini_browser/domain/services/random_device_profile.dart';
 import 'package:mini_browser/domain/services/url_resolver.dart';
 
 /// Internal pairing of an immutable [BrowserTab] with its live [BrowserEngine].
@@ -19,6 +23,9 @@ final class _TabSession {
 
   BrowserTab tab;
   final BrowserEngine engine;
+
+  /// Profile picked for this tab's current visit while random mode is on.
+  DeviceProfile? randomProfile;
   final StreamSubscription<BrowserNavigationEvent> subscription;
 
   void dispose() {
@@ -35,13 +42,24 @@ final class BrowserViewModel extends ChangeNotifier {
     required this._bookmarkRepository,
     required this._historyRepository,
     required this._settingsRepository,
-  });
+    required this._deviceProfileRepository,
+    bool? supportsDeviceProfiles,
+    Random? random,
+  })  : supportsDeviceProfiles = supportsDeviceProfiles ??
+            defaultTargetPlatform == TargetPlatform.android,
+        _random = random ?? Random();
 
   final BrowserEngineFactory _engineFactory;
   final UrlResolver _urlResolver;
   final BookmarkRepository _bookmarkRepository;
   final HistoryRepository _historyRepository;
   final SettingsRepository _settingsRepository;
+  final DeviceProfileRepository _deviceProfileRepository;
+  final Random _random;
+
+  /// Device profiles spoof an Android Chrome identity, so they are only
+  /// applied when the app itself runs on Android.
+  final bool supportsDeviceProfiles;
 
   final List<_TabSession> _sessions = [];
   int _activeIndex = 0;
@@ -50,6 +68,9 @@ final class BrowserViewModel extends ChangeNotifier {
   List<BookmarkItem> _bookmarks = const [];
   List<HistoryEntry> _history = const [];
   BrowserSettings _settings = const BrowserSettings();
+  DeviceProfile? _activeDeviceProfile;
+  List<DeviceProfile> _savedDeviceProfiles = const [];
+  bool _randomDeviceProfile = false;
   bool _initialized = false;
 
   bool get isInitialized => _initialized;
@@ -64,6 +85,24 @@ final class BrowserViewModel extends ChangeNotifier {
   BrowserSettings get settings => _settings;
   SessionPrivacyPolicy get privacyPolicy =>
       SessionPrivacyPolicy.fromMode(_settings.privacyMode);
+
+  /// Profile applied to the visible tab, or `null` while the engine default
+  /// UA is in use. In random mode this is the tab's profile for its current
+  /// visit rather than the fixed selection.
+  DeviceProfile? get activeDeviceProfile {
+    if (_randomDeviceProfile && _sessions.isNotEmpty) {
+      return _sessions[_activeIndex].randomProfile;
+    }
+    return _activeDeviceProfile;
+  }
+
+  /// Whether every visit (address bar, bookmark, history, reload) gets a new
+  /// random device profile instead of the fixed selection.
+  bool get randomDeviceProfileEnabled => _randomDeviceProfile;
+  List<DeviceProfile> get savedDeviceProfiles => _savedDeviceProfiles;
+
+  /// `User-Agent` override handed to engines; `null` means engine default.
+  String? get userAgentOverride => activeDeviceProfile?.userAgent;
 
   bool get isActiveTabBookmarked {
     final activeUrl = activeTab.url?.toString();
@@ -83,6 +122,12 @@ final class BrowserViewModel extends ChangeNotifier {
     _settings = await _settingsRepository.load();
     _bookmarks = await _bookmarkRepository.getAll();
     _history = await _historyRepository.getAll();
+    if (supportsDeviceProfiles) {
+      _activeDeviceProfile = await _deviceProfileRepository.loadActive();
+      _savedDeviceProfiles = await _deviceProfileRepository.getSaved();
+      _randomDeviceProfile =
+          await _deviceProfileRepository.loadRandomizeEachVisit();
+    }
     final session = _createSession(switchToNew: true);
     await privacyPolicy.onTabCreated(session.engine);
     _initialized = true;
@@ -149,6 +194,7 @@ final class BrowserViewModel extends ChangeNotifier {
       case NavigationCommand.forward:
         await session.engine.goForward();
       case NavigationCommand.reload:
+        await _rotateRandomProfile(session);
         await session.engine.reload();
       case NavigationCommand.stop:
         await session.engine.stopLoading();
@@ -261,12 +307,121 @@ final class BrowserViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Applies [profile] to every tab and remembers it as the active one.
+  ///
+  /// With [saveToLibrary] the profile is also stored for later reuse.
+  Future<void> applyDeviceProfile(
+    DeviceProfile profile, {
+    bool saveToLibrary = false,
+  }) async {
+    if (!supportsDeviceProfiles) return;
+    if (saveToLibrary) {
+      await _deviceProfileRepository.save(profile);
+      _savedDeviceProfiles = await _deviceProfileRepository.getSaved();
+    }
+    await _setActiveDeviceProfile(profile);
+  }
+
+  /// Drops the active profile so engines fall back to their default UA.
+  Future<void> resetDeviceProfile() async {
+    if (!supportsDeviceProfiles) return;
+    await _setActiveDeviceProfile(null);
+  }
+
+  /// Turns random mode on or off.
+  ///
+  /// While on, every tab gets a freshly picked profile for each visit. Turning
+  /// it off brings back the fixed profile chosen before (or the engine
+  /// default). Open pages are reloaded either way.
+  Future<void> setRandomDeviceProfile(bool enabled) async {
+    if (!supportsDeviceProfiles || enabled == _randomDeviceProfile) return;
+    _randomDeviceProfile = enabled;
+    await _deviceProfileRepository.saveRandomizeEachVisit(enabled);
+    for (final session in List<_TabSession>.of(_sessions)) {
+      session.randomProfile = enabled
+          ? RandomDeviceProfile.next(_random, previous: session.randomProfile)
+          : null;
+    }
+    notifyListeners();
+    await _applyProfilesToSessions();
+  }
+
+  /// Removes a saved profile; the currently applied UA is left untouched.
+  Future<void> deleteSavedDeviceProfile(String id) async {
+    await _deviceProfileRepository.remove(id);
+    _savedDeviceProfiles = await _deviceProfileRepository.getSaved();
+    notifyListeners();
+  }
+
+  /// Reads the `User-Agent` the active tab's engine really reports right now.
+  Future<String?> readEffectiveUserAgent() async {
+    if (_sessions.isEmpty) return null;
+    try {
+      return await activeEngine.getUserAgent();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Makes [profile] the fixed selection; choosing one ends random mode.
+  Future<void> _setActiveDeviceProfile(DeviceProfile? profile) async {
+    final wasRandom = _randomDeviceProfile;
+    final previousUserAgent = _activeDeviceProfile?.userAgent;
+    _activeDeviceProfile = profile;
+    await _deviceProfileRepository.saveActive(profile);
+    if (wasRandom) {
+      _randomDeviceProfile = false;
+      await _deviceProfileRepository.saveRandomizeEachVisit(false);
+      for (final session in _sessions) {
+        session.randomProfile = null;
+      }
+    }
+    notifyListeners();
+    if (!wasRandom && profile?.userAgent == previousUserAgent) return;
+    await _applyProfilesToSessions();
+  }
+
+  DeviceProfile? _profileFor(_TabSession session) =>
+      _randomDeviceProfile ? session.randomProfile : _activeDeviceProfile;
+
+  /// Pushes each tab's profile to its engine and reloads open pages.
+  Future<void> _applyProfilesToSessions() async {
+    for (final session in List<_TabSession>.of(_sessions)) {
+      final profile = _profileFor(session);
+      await session.engine.setUserAgent(profile?.userAgent);
+      await session.engine.setUserAgentClientHints(profile?.clientHints);
+      // A loaded document keeps the UA it was requested with, so reload it to
+      // re-request the page and refresh `navigator.userAgent`.
+      if (session.tab.url != null) {
+        await session.engine.reload();
+      }
+    }
+  }
+
+  /// In random mode, gives [session] a new profile for the visit that is
+  /// about to start. Links followed inside a page keep the visit's profile.
+  Future<void> _rotateRandomProfile(_TabSession session) async {
+    if (!_randomDeviceProfile) return;
+    final profile = RandomDeviceProfile.next(
+      _random,
+      previous: session.randomProfile,
+    );
+    session.randomProfile = profile;
+    await session.engine.setUserAgent(profile.userAgent);
+    await session.engine.setUserAgentClientHints(profile.clientHints);
+  }
+
   _TabSession _createSession({required bool switchToNew}) {
     _tabSequence += 1;
     final tabId = 'tab-$_tabSequence';
+    final randomProfile =
+        _randomDeviceProfile ? RandomDeviceProfile.next(_random) : null;
+    final profile = _randomDeviceProfile ? randomProfile : _activeDeviceProfile;
     final engine = _engineFactory.createEngine(
       tabId,
       javaScriptEnabled: _settings.javaScriptEnabled,
+      userAgent: profile?.userAgent,
+      clientHints: profile?.clientHints,
     );
     late final _TabSession session;
     final subscription = engine.events.listen(
@@ -276,7 +431,7 @@ final class BrowserViewModel extends ChangeNotifier {
       tab: BrowserTab(id: tabId),
       engine: engine,
       subscription: subscription,
-    );
+    )..randomProfile = randomProfile;
     _sessions.add(session);
     if (switchToNew) {
       _activeIndex = _sessions.length - 1;
@@ -298,6 +453,8 @@ final class BrowserViewModel extends ChangeNotifier {
       progress: 5,
       clearError: true,
     );
+    notifyListeners();
+    await _rotateRandomProfile(session);
     notifyListeners();
     await session.engine.loadUrl(resolved);
   }

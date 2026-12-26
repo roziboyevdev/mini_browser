@@ -1,16 +1,34 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:mini_browser/domain/abstractions/browser_engine.dart';
 import 'package:mini_browser/domain/events/browser_navigation_event.dart';
+import 'package:mini_browser/domain/models/user_agent_client_hints.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 /// [BrowserEngine] implementation backed by `webview_flutter`.
 final class WebViewFlutterEngine implements BrowserEngine {
-  WebViewFlutterEngine({required bool javaScriptEnabled})
-      : _controller = WebViewController() {
+  WebViewFlutterEngine({
+    required bool javaScriptEnabled,
+    String? userAgent,
+    UserAgentClientHints? clientHints,
+  }) : _controller = WebViewController() {
     _configureController(javaScriptEnabled: javaScriptEnabled);
+    // Applied before the first navigation so every request carries them.
+    if (userAgent != null) {
+      unawaited(_controller.setUserAgent(userAgent));
+    }
+    if (clientHints != null) {
+      unawaited(setUserAgentClientHints(clientHints));
+    }
   }
+
+  /// Native bridge (see `WebViewIdentityChannel.kt`) for WebView settings the
+  /// `webview_flutter` API does not expose.
+  static const MethodChannel _identityChannel =
+      MethodChannel('mini_browser/webview_identity');
 
   final WebViewController _controller;
   final StreamController<BrowserNavigationEvent> _eventController =
@@ -119,6 +137,31 @@ final class WebViewFlutterEngine implements BrowserEngine {
   }
 
   @override
+  Future<void> setUserAgent(String? userAgent) =>
+      _controller.setUserAgent(userAgent);
+
+  @override
+  Future<void> setUserAgentClientHints(
+    UserAgentClientHints? clientHints,
+  ) async {
+    final platform = _controller.platform;
+    if (platform is! AndroidWebViewController) return;
+    try {
+      await _identityChannel.invokeMethod<bool>('setUserAgentMetadata', {
+        'webViewId': platform.webViewIdentifier,
+        'metadata': clientHints?.toMap(),
+      });
+    } on PlatformException {
+      // The WebView is gone or rejected the data; it keeps its own hints.
+    } on MissingPluginException {
+      // Host activity without the bridge; the WebView keeps its own hints.
+    }
+  }
+
+  @override
+  Future<String?> getUserAgent() => _controller.getUserAgent();
+
+  @override
   Future<void> clearBrowsingData() async {
     await WebViewCookieManager().clearCookies();
     await _controller.clearCache();
@@ -145,7 +188,13 @@ final class WebViewFlutterEngineFactory implements BrowserEngineFactory {
   BrowserEngine createEngine(
     String tabId, {
     required bool javaScriptEnabled,
+    String? userAgent,
+    UserAgentClientHints? clientHints,
   }) {
-    return WebViewFlutterEngine(javaScriptEnabled: javaScriptEnabled);
+    return WebViewFlutterEngine(
+      javaScriptEnabled: javaScriptEnabled,
+      userAgent: userAgent,
+      clientHints: clientHints,
+    );
   }
 }

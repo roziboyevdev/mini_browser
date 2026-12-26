@@ -47,3 +47,9 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Client Hints override (UserAgentMetadata). Kept on the same version
+    // that webview_flutter_android itself bundles.
+    implementation("androidx.webkit:webkit:1.15.0")
+}

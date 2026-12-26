@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:mini_browser/data/engines/webview_browser_engine.dart';
 import 'package:mini_browser/data/repositories/in_memory_repositories.dart';
+import 'package:mini_browser/data/repositories/shared_prefs_device_profile_repository.dart';
 import 'package:mini_browser/domain/services/url_resolver.dart';
 import 'package:mini_browser/ui/core/theme/browser_theme.dart';
 import 'package:mini_browser/ui/features/browser/view_models/browser_view_model.dart';
@@ -13,6 +14,7 @@ void main() {
     bookmarkRepository: InMemoryBookmarkRepository(),
     historyRepository: InMemoryHistoryRepository(),
     settingsRepository: InMemorySettingsRepository(),
+    deviceProfileRepository: SharedPrefsDeviceProfileRepository(),
   );
 
   runApp(MiniBrowserApp(viewModel: viewModel));

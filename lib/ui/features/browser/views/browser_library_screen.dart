@@ -4,6 +4,7 @@ import 'package:mini_browser/ui/core/theme/browser_theme.dart';
 import 'package:mini_browser/ui/core/widgets/settings_group.dart';
 import 'package:mini_browser/ui/core/widgets/site_avatar.dart';
 import 'package:mini_browser/ui/features/browser/view_models/browser_view_model.dart';
+import 'package:mini_browser/ui/features/browser/views/device_profile_screen.dart';
 
 /// Chrome-style full-screen library page. Each [BrowserLibrarySection]
 /// (bookmarks, history, settings) is its own page with a plain top app bar.
@@ -191,6 +192,17 @@ class _SettingsPage extends StatelessWidget {
 
   final BrowserViewModel viewModel;
 
+  String _deviceProfileSummary() {
+    if (!viewModel.supportsDeviceProfiles) {
+      return 'Faqat Android platformasida ishlaydi';
+    }
+    if (viewModel.randomDeviceProfileEnabled) {
+      return 'Tasodifiy — har kirishda almashadi';
+    }
+    return viewModel.activeDeviceProfile?.displayName ??
+        'Standart (WebView User-Agent)';
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = viewModel.settings;
@@ -220,6 +232,26 @@ class _SettingsPage extends StatelessWidget {
                 selected: settings.searchEngine == engine,
                 onTap: () => viewModel.updateSearchEngine(engine),
               ),
+          ],
+        ),
+        const SettingsSectionHeader('Qurilma'),
+        SettingsGroup(
+          children: [
+            ListTile(
+              key: const ValueKey<String>('device_profile_tile'),
+              leading: const Icon(Icons.smartphone),
+              title: const Text('Qurilma profili'),
+              subtitle: Text(
+                _deviceProfileSummary(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => DeviceProfileScreen(viewModel: viewModel),
+                ),
+              ),
+            ),
           ],
         ),
         const SettingsSectionHeader('Sayt sozlamalari'),
