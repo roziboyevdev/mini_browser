@@ -75,6 +75,26 @@ void main() {
     expect(find.text('Mini Browser'), findsOneWidget);
   });
 
+  testWidgets('first tap on the omnibox keeps the keyboard connected', (
+    WidgetTester tester,
+  ) async {
+    final factory = FakeBrowserEngineFactory();
+    await tester.pumpWidget(
+      MiniBrowserApp(viewModel: createViewModel(factory)),
+    );
+    await tester.pumpAndSettle();
+
+    // Focusing hides the buttons around the field; the field itself must
+    // survive that, or its text input connection is lost.
+    final field = find.byKey(const ValueKey<String>('address_input'));
+    final stateBefore = tester.state(field);
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+
+    expect(tester.state(field), same(stateBefore));
+    expect(tester.testTextInput.isVisible, isTrue);
+  });
+
   testWidgets('displays error overlay and recovers on retry', (
     WidgetTester tester,
   ) async {

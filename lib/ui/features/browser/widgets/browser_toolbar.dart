@@ -147,7 +147,12 @@ class _BrowserToolbarState extends State<BrowserToolbar> {
                     ? null
                     : () => widget.onCommand(NavigationCommand.home),
               ),
-            Expanded(child: _buildOmnibox(theme)),
+            // Keyed so the field keeps its state (and the open keyboard) when
+            // the buttons around it are removed on focus.
+            Expanded(
+              key: const ValueKey<String>('omnibox'),
+              child: _buildOmnibox(theme),
+            ),
             if (!_isEditing) ...[
               const SizedBox(width: 4),
               if (widget.privacyMode.isEphemeral)
