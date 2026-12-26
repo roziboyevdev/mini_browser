@@ -1,5 +1,6 @@
 import 'package:mini_browser/domain/abstractions/storage_repositories.dart';
 import 'package:mini_browser/domain/models/browser_models.dart';
+import 'package:mini_browser/domain/models/device_profile.dart';
 
 /// In-memory [BookmarkRepository] pre-populated with helpful starter links.
 final class InMemoryBookmarkRepository implements BookmarkRepository {
@@ -91,5 +92,48 @@ final class InMemorySettingsRepository implements SettingsRepository {
   @override
   Future<void> save(BrowserSettings settings) async {
     _settings = settings;
+  }
+}
+
+/// In-memory [DeviceProfileRepository] used by tests and non-persistent setups.
+final class InMemoryDeviceProfileRepository implements DeviceProfileRepository {
+  InMemoryDeviceProfileRepository({
+    this._active,
+    List<DeviceProfile>? saved,
+    this._randomizeEachVisit = false,
+  }) : _saved = List<DeviceProfile>.from(saved ?? const []);
+
+  DeviceProfile? _active;
+  bool _randomizeEachVisit;
+  final List<DeviceProfile> _saved;
+
+  @override
+  Future<DeviceProfile?> loadActive() async => _active;
+
+  @override
+  Future<void> saveActive(DeviceProfile? profile) async {
+    _active = profile;
+  }
+
+  @override
+  Future<List<DeviceProfile>> getSaved() async => List.unmodifiable(_saved);
+
+  @override
+  Future<void> save(DeviceProfile profile) async {
+    _saved.removeWhere((existing) => existing.id == profile.id);
+    _saved.insert(0, profile);
+  }
+
+  @override
+  Future<void> remove(String id) async {
+    _saved.removeWhere((existing) => existing.id == id);
+  }
+
+  @override
+  Future<bool> loadRandomizeEachVisit() async => _randomizeEachVisit;
+
+  @override
+  Future<void> saveRandomizeEachVisit(bool enabled) async {
+    _randomizeEachVisit = enabled;
   }
 }
