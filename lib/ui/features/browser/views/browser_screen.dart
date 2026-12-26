@@ -11,9 +11,10 @@ import 'package:mini_browser/ui/features/browser/widgets/browser_error_view.dart
 import 'package:mini_browser/ui/features/browser/widgets/browser_progress_bar.dart';
 import 'package:mini_browser/ui/features/browser/widgets/browser_start_page.dart';
 import 'package:mini_browser/ui/features/browser/widgets/browser_toolbar.dart';
+import 'package:mini_browser/ui/features/browser/widgets/external_link_banner.dart';
 
 /// Main browser workspace: Chrome-style top toolbar above the tab stack, with
-/// the start page and error page layered on top.
+/// the start page, error page, and external-link prompt layered on top.
 class BrowserScreen extends StatefulWidget {
   const BrowserScreen({super.key, required this.viewModel});
 
@@ -138,6 +139,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         final viewModel = widget.viewModel;
         final activeTab = viewModel.activeTab;
         final tabs = viewModel.tabs;
+        final externalLink = viewModel.activeExternalLinkRequest;
 
         return PopScope(
           canPop: !activeTab.canGoBack,
@@ -232,6 +234,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
                               progress: activeTab.progress,
                             ),
                           ),
+                          if (externalLink != null)
+                            Positioned(
+                              left: 12,
+                              right: 12,
+                              bottom: 12,
+                              child: ExternalLinkBanner(
+                                request: externalLink,
+                                onOpen: () => unawaited(
+                                  viewModel.openExternalLink(),
+                                ),
+                                onDismiss: viewModel.dismissExternalLink,
+                              ),
+                            ),
                         ],
                       ),
                     ),

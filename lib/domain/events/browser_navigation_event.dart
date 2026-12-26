@@ -42,3 +42,14 @@ final class NavigationHistoryStateEvent extends BrowserNavigationEvent {
   final bool canGoBack;
   final bool canGoForward;
 }
+
+/// The page tried to open a link the engine cannot render (`intent:`,
+/// `market:`, `tel:` …). The navigation was cancelled; [url] is the raw link.
+final class ExternalLinkRequestedEvent extends BrowserNavigationEvent {
+  const ExternalLinkRequestedEvent(this.url, {this.pageUrl});
+  final String url;
+
+  /// Page that is still displayed after the cancellation, when known. It
+  /// differs from the last started page if a redirect led to the link.
+  final Uri? pageUrl;
+}

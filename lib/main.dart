@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:mini_browser/data/engines/webview_browser_engine.dart';
+import 'package:mini_browser/data/platform/android_external_link_bridge.dart';
 import 'package:mini_browser/data/repositories/in_memory_repositories.dart';
 import 'package:mini_browser/data/repositories/shared_prefs_device_profile_repository.dart';
 import 'package:mini_browser/domain/services/url_resolver.dart';
@@ -15,6 +16,7 @@ void main() {
     historyRepository: InMemoryHistoryRepository(),
     settingsRepository: InMemorySettingsRepository(),
     deviceProfileRepository: SharedPrefsDeviceProfileRepository(),
+    externalLinkLauncher: AndroidExternalLinkBridge.instance,
   );
 
   runApp(MiniBrowserApp(viewModel: viewModel));

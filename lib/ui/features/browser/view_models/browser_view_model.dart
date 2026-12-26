@@ -4,12 +4,14 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:mini_browser/domain/abstractions/browser_engine.dart';
+import 'package:mini_browser/domain/abstractions/external_link_launcher.dart';
 import 'package:mini_browser/domain/abstractions/session_policy.dart';
 import 'package:mini_browser/domain/abstractions/storage_repositories.dart';
 import 'package:mini_browser/domain/enums/browser_enums.dart';
 import 'package:mini_browser/domain/events/browser_navigation_event.dart';
 import 'package:mini_browser/domain/models/browser_models.dart';
 import 'package:mini_browser/domain/models/device_profile.dart';
+import 'package:mini_browser/domain/models/external_link_request.dart';
 import 'package:mini_browser/domain/services/random_device_profile.dart';
 import 'package:mini_browser/domain/services/url_resolver.dart';
 
@@ -43,6 +45,7 @@ final class BrowserViewModel extends ChangeNotifier {
     required this._historyRepository,
     required this._settingsRepository,
     required this._deviceProfileRepository,
+    required this._externalLinkLauncher,
     bool? supportsDeviceProfiles,
     Random? random,
   })  : supportsDeviceProfiles = supportsDeviceProfiles ??
@@ -55,6 +58,7 @@ final class BrowserViewModel extends ChangeNotifier {
   final HistoryRepository _historyRepository;
   final SettingsRepository _settingsRepository;
   final DeviceProfileRepository _deviceProfileRepository;
+  final ExternalLinkLauncher _externalLinkLauncher;
   final Random _random;
 
   /// Device profiles spoof an Android Chrome identity, so they are only
@@ -71,6 +75,7 @@ final class BrowserViewModel extends ChangeNotifier {
   DeviceProfile? _activeDeviceProfile;
   List<DeviceProfile> _savedDeviceProfiles = const [];
   bool _randomDeviceProfile = false;
+  ExternalLinkRequest? _externalLinkRequest;
   bool _initialized = false;
 
   bool get isInitialized => _initialized;
@@ -100,6 +105,13 @@ final class BrowserViewModel extends ChangeNotifier {
   /// random device profile instead of the fixed selection.
   bool get randomDeviceProfileEnabled => _randomDeviceProfile;
   List<DeviceProfile> get savedDeviceProfiles => _savedDeviceProfiles;
+
+  /// Pending request of the visible tab's page to open another app, if any.
+  ExternalLinkRequest? get activeExternalLinkRequest {
+    final request = _externalLinkRequest;
+    if (request == null || _sessions.isEmpty) return null;
+    return request.tabId == activeTab.id ? request : null;
+  }
 
   /// `User-Agent` override handed to engines; `null` means engine default.
   String? get userAgentOverride => activeDeviceProfile?.userAgent;
@@ -158,6 +170,9 @@ final class BrowserViewModel extends ChangeNotifier {
     if (index == -1) return;
 
     final removed = _sessions.removeAt(index);
+    if (_externalLinkRequest?.tabId == tabId) {
+      _externalLinkRequest = null;
+    }
 
     if (_sessions.isEmpty) {
       final fresh = _createSession(switchToNew: true);
@@ -304,6 +319,41 @@ final class BrowserViewModel extends ChangeNotifier {
     for (final session in _sessions) {
       await session.engine.setJavaScriptEnabled(enabled);
     }
+    notifyListeners();
+  }
+
+  /// Opens the pending external link in its app after the user agreed to it.
+  ///
+  /// Falls back to the link's web page when it names one, and otherwise keeps
+  /// the request flagged as [ExternalLinkRequest.appNotFound].
+  Future<void> openExternalLink() async {
+    final request = activeExternalLinkRequest;
+    if (request == null || request.appNotFound) return;
+    final outcome = await _externalLinkLauncher.open(request.url);
+    // The user may have dismissed it or navigated away in the meantime.
+    if (_externalLinkRequest != request) return;
+
+    switch (outcome) {
+      case ExternalLinkLaunched():
+        _externalLinkRequest = null;
+        notifyListeners();
+      case ExternalLinkFallback(:final url):
+        _externalLinkRequest = null;
+        notifyListeners();
+        final index = _sessions.indexWhere((s) => s.tab.id == request.tabId);
+        if (index != -1) {
+          await _navigateSession(_sessions[index], url.toString());
+        }
+      case ExternalLinkNotFound():
+        _externalLinkRequest = request.copyWith(appNotFound: true);
+        notifyListeners();
+    }
+  }
+
+  /// Declines (or closes) the pending external link prompt.
+  void dismissExternalLink() {
+    if (_externalLinkRequest == null) return;
+    _externalLinkRequest = null;
     notifyListeners();
   }
 
@@ -462,6 +512,10 @@ final class BrowserViewModel extends ChangeNotifier {
   void _handleEngineEvent(_TabSession session, BrowserNavigationEvent event) {
     switch (event) {
       case PageStartedEvent(:final url):
+        // A new page replaces whatever the previous one asked for.
+        if (_externalLinkRequest?.tabId == session.tab.id) {
+          _externalLinkRequest = null;
+        }
         session.tab = session.tab.copyWith(
           url: url,
           status: BrowserLoadStatus.loading,
@@ -497,6 +551,20 @@ final class BrowserViewModel extends ChangeNotifier {
           status: BrowserLoadStatus.error,
           errorMessage: description,
           progress: 0,
+        );
+      case ExternalLinkRequestedEvent(:final url, :final pageUrl):
+        _externalLinkRequest = ExternalLinkRequest(
+          tabId: session.tab.id,
+          url: url,
+        );
+        // The engine cancelled that navigation: nothing is loading anymore
+        // and the page that was on screen is still the current one.
+        session.tab = session.tab.copyWith(
+          url: pageUrl,
+          status: session.tab.status.isBusy
+              ? BrowserLoadStatus.loaded
+              : session.tab.status,
+          progress: session.tab.status.isBusy ? 100 : session.tab.progress,
         );
       case NavigationHistoryStateEvent(:final canGoBack, :final canGoForward):
         session.tab = session.tab.copyWith(

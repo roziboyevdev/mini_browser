@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:mini_browser/domain/abstractions/browser_engine.dart';
+import 'package:mini_browser/domain/abstractions/external_link_launcher.dart';
 import 'package:mini_browser/domain/events/browser_navigation_event.dart';
 import 'package:mini_browser/domain/models/user_agent_client_hints.dart';
 
@@ -123,5 +124,17 @@ final class FakeBrowserEngineFactory implements BrowserEngineFactory {
       ..clientHintsOverride = clientHints;
     engines[tabId] = engine;
     return engine;
+  }
+}
+
+/// [ExternalLinkLauncher] double that records links and returns [outcome].
+final class FakeExternalLinkLauncher implements ExternalLinkLauncher {
+  ExternalLinkOutcome outcome = const ExternalLinkLaunched();
+  final List<String> openedUrls = [];
+
+  @override
+  Future<ExternalLinkOutcome> open(String url) async {
+    openedUrls.add(url);
+    return outcome;
   }
 }
