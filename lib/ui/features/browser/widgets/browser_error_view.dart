@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:mini_browser/ui/core/shapes/material_shape.dart';
+import 'package:mini_browser/ui/core/widgets/expressive_button_group.dart';
+import 'package:mini_browser/ui/core/widgets/hero_shape.dart';
 
-/// Chrome-style error page shown when a page load fails: muted icon, plain
-/// headline, the reason in secondary text, and a single primary action.
+/// Shown when a page load fails: a hero shape, the reason, and what to do.
 class BrowserErrorView extends StatelessWidget {
   const BrowserErrorView({
     super.key,
@@ -18,53 +20,58 @@ class BrowserErrorView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    const buttonStyle = ButtonStyle(
+      minimumSize: WidgetStatePropertyAll(Size.fromHeight(56)),
+      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8)),
+    );
 
     return ColoredBox(
       color: scheme.surface,
       child: Align(
-        alignment: const Alignment(0, -0.35),
+        alignment: const Alignment(0, -0.3),
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
+            constraints: const BoxConstraints(maxWidth: 420),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Icon(
-                    Icons.cloud_off_outlined,
-                    size: 64,
-                    color: scheme.onSurfaceVariant,
+                Center(
+                  child: HeroShape(
+                    icon: Icons.cloud_off_rounded,
+                    shape: MaterialShape.sunny,
+                    size: 136,
+                    backgroundColor: scheme.errorContainer,
+                    foregroundColor: scheme.onErrorContainer,
                   ),
                 ),
-                const SizedBox(height: 28),
+                const SizedBox(height: 32),
                 Text(
                   'Sahifa yuklanmadi',
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    color: scheme.onSurface,
-                  ),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.headlineMedium,
                 ),
                 const SizedBox(height: 12),
                 Text(
                   errorMessage,
-                  style: theme.textTheme.bodyMedium?.copyWith(
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyLarge?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 32),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                const SizedBox(height: 36),
+                ExpressiveButtonGroup(
                   children: [
-                    FilledButton(
-                      onPressed: onRetry,
-                      child: const Text('Qayta urinish'),
-                    ),
-                    TextButton(
+                    FilledButton.tonal(
+                      style: buttonStyle,
                       onPressed: onGoHome,
                       child: const Text('Bosh sahifa'),
+                    ),
+                    FilledButton(
+                      style: buttonStyle,
+                      onPressed: onRetry,
+                      child: const Text('Qayta urinish'),
                     ),
                   ],
                 ),
