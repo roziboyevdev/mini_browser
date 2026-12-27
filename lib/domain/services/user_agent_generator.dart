@@ -1,39 +1,68 @@
+import 'package:mini_browser/domain/models/device_profile.dart';
 import 'package:mini_browser/domain/models/user_agent_client_hints.dart';
 
-/// Builds and validates `User-Agent` strings in the Chrome for Android format.
-abstract final class AndroidChromeUserAgent {
-  /// Longest custom `User-Agent` accepted from manual input.
+/// Builds spec-accurate `User-Agent` strings across Android browser engines.
+abstract final class BrowserUserAgentGenerator {
   static const int maxCustomLength = 512;
 
-  /// Generates the UA Chrome for Android sends for the given device data:
-  ///
-  /// `Mozilla/5.0 (Linux; Android 15; SM-S928B) AppleWebKit/537.36 (KHTML, like
-  /// Gecko) Chrome/131.0.0.0 Mobile Safari/537.36`
-  ///
-  /// The WebKit/Safari tokens are frozen at `537.36` and the Chrome version is
-  /// always reported as `<major>.0.0.0`, exactly as real Chrome does.
+  /// Generates a `User-Agent` matching [engine], [browserVersion],
+  /// [androidVersion], and [formFactor].
   static String build({
-    required String modelCode,
-    required int androidRelease,
-    required int chromeMajor,
+    required ProfileBrowserEngine engine,
+    required String browserVersion,
+    required int androidVersion,
+    required DeviceFormFactor formFactor,
+    String platformOs = 'Android',
+    bool freezeAndroidToken = true,
   }) {
-    return 'Mozilla/5.0 (Linux; Android $androidRelease; $modelCode) '
-        'AppleWebKit/537.36 (KHTML, like Gecko) '
-        'Chrome/$chromeMajor.0.0.0 Mobile Safari/537.36';
+    if (platformOs == 'iOS' && engine == ProfileBrowserEngine.webkit) {
+      return 'Mozilla/5.0 (iPhone; CPU iPhone OS ${androidVersion}_0 like Mac OS X) '
+          'AppleWebKit/605.1.15 (KHTML, like Gecko) '
+          'Version/$browserVersion Mobile/15E148 Safari/604.1';
+    }
+    switch (engine) {
+      case ProfileBrowserEngine.gecko:
+        final osToken = freezeAndroidToken ? 10 : androidVersion;
+        final deviceClass =
+            formFactor == DeviceFormFactor.tablet ? 'Tablet' : 'Mobile';
+        final rv = _normalizeGeckoVersion(browserVersion);
+        return 'Mozilla/5.0 (Android $osToken; $deviceClass; rv:$rv) '
+            'Gecko/$rv Firefox/$rv';
+      case ProfileBrowserEngine.chromium:
+        final major = parseMajorVersion(browserVersion) ?? 131;
+        final mobileToken =
+            formFactor == DeviceFormFactor.desktop ? '' : ' Mobile';
+        return 'Mozilla/5.0 (Linux; Android 10; K) '
+            'AppleWebKit/537.36 (KHTML, like Gecko) '
+            'Chrome/$major.0.0.0$mobileToken Safari/537.36';
+      case ProfileBrowserEngine.webkit:
+        return 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) '
+            'AppleWebKit/605.1.15 (KHTML, like Gecko) '
+            'Version/$browserVersion Mobile/15E148 Safari/604.1';
+    }
   }
 
-  /// Trims [input] and collapses whitespace so it is safe as a header value.
+  static String _normalizeGeckoVersion(String version) {
+    final trimmed = version.trim();
+    if (trimmed.contains('.')) return trimmed;
+    return '$trimmed.0';
+  }
+
+  static int? parseMajorVersion(String version) {
+    final match = RegExp(r'^(\d+)').firstMatch(version.trim());
+    if (match == null) return null;
+    return int.tryParse(match.group(1)!);
+  }
+
   static String normalizeCustom(String input) =>
       input.trim().replaceAll(RegExp(r'\s+'), ' ');
 
-  /// Returns a user-facing error for an unusable custom UA, or `null` if valid.
   static String? validateCustom(String input) {
     final value = normalizeCustom(input);
     if (value.isEmpty) return 'User-Agent bo‘sh bo‘lmasligi kerak';
     if (value.length > maxCustomLength) {
       return 'User-Agent $maxCustomLength belgidan oshmasligi kerak';
     }
-    // HTTP header values may only carry printable ASCII.
     if (!RegExp(r'^[\x20-\x7E]+$').hasMatch(value)) {
       return 'Faqat lotin harflari, raqam va ASCII belgilar ruxsat etiladi';
     }
@@ -41,13 +70,12 @@ abstract final class AndroidChromeUserAgent {
   }
 }
 
-/// Builds the User-Agent Client Hints Chrome for Android sends alongside its
-/// `User-Agent`, so `Sec-CH-UA*` and `navigator.userAgentData` agree with it.
+/// Builds Chromium Client Hints (`Sec-CH-UA*`) metadata using Chromium's GREASE
+/// brand list algorithm.
 abstract final class AndroidChromeClientHints {
   static const String _chromiumBrand = 'Chromium';
   static const String _chromeBrand = 'Google Chrome';
 
-  // Constants of Chromium's brand "GREASE" algorithm (user_agent_utils.cc).
   static const List<String> _greaseChars = [
     ' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_', //
   ];
@@ -60,8 +88,8 @@ abstract final class AndroidChromeClientHints {
     required String model,
     required int androidRelease,
     required int chromeMajor,
+    bool mobile = true,
   }) {
-    // Mirrors the reduced `User-Agent`: only the major version is real data.
     final fullVersion = '$chromeMajor.0.0.0';
     return UserAgentClientHints(
       brands: brandList(chromeMajor),
@@ -69,16 +97,16 @@ abstract final class AndroidChromeClientHints {
       platform: 'Android',
       platformVersion: '$androidRelease.0.0',
       model: model,
-      mobile: true,
+      mobile: mobile,
     );
   }
 
-  /// Reproduces Chrome's brand list for [chromeMajor]. Chrome derives both
-  /// the placeholder ("GREASE") brand and the list order from the major
-  /// version, e.g. Chrome 130 sends
-  /// `"Chromium";v="130", "Google Chrome";v="130", "Not?A_Brand";v="99"`.
-  static List<UserAgentBrand> brandList(int chromeMajor) {
+  static List<UserAgentBrand> brandList(
+    int chromeMajor, {
+    String? fullVersion,
+  }) {
     final major = '$chromeMajor';
+    final browserVersion = fullVersion ?? '$major.0.0.0';
     final greaseBrand = 'Not'
         '${_greaseChars[chromeMajor % _greaseChars.length]}A'
         '${_greaseChars[(chromeMajor + 1) % _greaseChars.length]}Brand';
@@ -93,12 +121,12 @@ abstract final class AndroidChromeClientHints {
       UserAgentBrand(
         brand: _chromiumBrand,
         majorVersion: major,
-        fullVersion: '$major.0.0.0',
+        fullVersion: browserVersion,
       ),
       UserAgentBrand(
         brand: _chromeBrand,
         majorVersion: major,
-        fullVersion: '$major.0.0.0',
+        fullVersion: browserVersion,
       ),
     ];
     final order = _brandOrders[chromeMajor % _brandOrders.length];

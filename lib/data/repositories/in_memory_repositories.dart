@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
 import 'package:mini_browser/domain/abstractions/storage_repositories.dart';
 import 'package:mini_browser/domain/models/browser_models.dart';
 import 'package:mini_browser/domain/models/device_profile.dart';
@@ -95,38 +98,76 @@ final class InMemorySettingsRepository implements SettingsRepository {
   }
 }
 
-/// In-memory [DeviceProfileRepository] used by tests and non-persistent setups.
-final class InMemoryDeviceProfileRepository implements DeviceProfileRepository {
-  InMemoryDeviceProfileRepository({
-    this._active,
-    List<DeviceProfile>? saved,
-    this._randomizeEachVisit = false,
-  }) : _saved = List<DeviceProfile>.from(saved ?? const []);
+/// In-memory [DeviceProfileCatalogRepository] that loads the bundled JSON
+/// catalog into RAM when [bundle] is provided and persists nothing to disk.
+final class InMemoryDeviceProfileCatalogRepository
+    implements DeviceProfileCatalogRepository {
+  InMemoryDeviceProfileCatalogRepository({
+    List<DeviceProfile> initialCatalog = const [],
+    String? activeProfileId,
+    bool randomizeEachVisit = false,
+    List<ProfileHistoryEntry> initialHistory = const [],
+    AssetBundle? bundle,
+    this.catalogAssetPath = 'assets/device_profiles/catalog.json',
+  })  : _bundled = List<DeviceProfile>.from(initialCatalog),
+        _catalog = List<DeviceProfile>.from(initialCatalog),
+        _history = List<ProfileHistoryEntry>.from(initialHistory) {
+    _bundle = bundle;
+    _activeProfileId = activeProfileId;
+    _randomizeEachVisit = randomizeEachVisit;
+  }
 
-  DeviceProfile? _active;
-  bool _randomizeEachVisit;
-  final List<DeviceProfile> _saved;
+  final String catalogAssetPath;
+  AssetBundle? _bundle;
+  final List<DeviceProfile> _bundled;
+  List<DeviceProfile> _catalog;
+  String? _activeProfileId;
+  bool _randomizeEachVisit = false;
+  List<ProfileHistoryEntry> _history;
 
   @override
-  Future<DeviceProfile?> loadActive() async => _active;
-
-  @override
-  Future<void> saveActive(DeviceProfile? profile) async {
-    _active = profile;
+  Future<List<DeviceProfile>> loadCatalog() async {
+    if (_catalog.isNotEmpty) return List.unmodifiable(_catalog);
+    return resetCatalogToBundled();
   }
 
   @override
-  Future<List<DeviceProfile>> getSaved() async => List.unmodifiable(_saved);
-
-  @override
-  Future<void> save(DeviceProfile profile) async {
-    _saved.removeWhere((existing) => existing.id == profile.id);
-    _saved.insert(0, profile);
+  Future<void> saveCatalog(List<DeviceProfile> profiles) async {
+    _catalog = List<DeviceProfile>.from(profiles);
   }
 
   @override
-  Future<void> remove(String id) async {
-    _saved.removeWhere((existing) => existing.id == id);
+  Future<List<DeviceProfile>> resetCatalogToBundled() async {
+    if (_bundled.isNotEmpty) {
+      _catalog = List<DeviceProfile>.from(_bundled);
+      return List.unmodifiable(_catalog);
+    }
+    final bundle = _bundle;
+    if (bundle == null) return const [];
+    try {
+      final raw = await bundle.loadString(catalogAssetPath);
+      final decoded = jsonDecode(raw);
+      final rawProfiles = switch (decoded) {
+        {'profiles': final List<Object?> items} => items,
+        final List<Object?> items => items,
+        _ => const <Object?>[],
+      };
+      _catalog = rawProfiles
+          .map(DeviceProfile.fromJson)
+          .whereType<DeviceProfile>()
+          .toList(growable: false);
+      return List.unmodifiable(_catalog);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<String?> loadActiveProfileId() async => _activeProfileId;
+
+  @override
+  Future<void> saveActiveProfileId(String? profileId) async {
+    _activeProfileId = profileId;
   }
 
   @override
@@ -135,5 +176,14 @@ final class InMemoryDeviceProfileRepository implements DeviceProfileRepository {
   @override
   Future<void> saveRandomizeEachVisit(bool enabled) async {
     _randomizeEachVisit = enabled;
+  }
+
+  @override
+  Future<List<ProfileHistoryEntry>> loadHistory() async =>
+      List.unmodifiable(_history);
+
+  @override
+  Future<void> saveHistory(List<ProfileHistoryEntry> entries) async {
+    _history = List<ProfileHistoryEntry>.from(entries);
   }
 }

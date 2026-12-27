@@ -22,24 +22,19 @@ abstract interface class SettingsRepository {
   Future<void> save(BrowserSettings settings);
 }
 
-/// Persistence contract for the active and saved Android device profiles.
-abstract interface class DeviceProfileRepository {
-  /// Profile currently applied to the browser, or `null` for the engine default.
-  Future<DeviceProfile?> loadActive();
+/// Persistence contract for the dynamic device profile catalog, active
+/// selection, random-on-refresh setting, and profile switch history.
+abstract interface class DeviceProfileCatalogRepository {
+  Future<List<DeviceProfile>> loadCatalog();
+  Future<void> saveCatalog(List<DeviceProfile> profiles);
+  Future<List<DeviceProfile>> resetCatalogToBundled();
 
-  /// Persists [profile] as the applied one; `null` restores the engine default.
-  Future<void> saveActive(DeviceProfile? profile);
+  Future<String?> loadActiveProfileId();
+  Future<void> saveActiveProfileId(String? profileId);
 
-  /// Profiles the user saved for reuse, newest first.
-  Future<List<DeviceProfile>> getSaved();
-
-  /// Adds [profile] to the saved list, replacing an entry with the same id.
-  Future<void> save(DeviceProfile profile);
-
-  Future<void> remove(String id);
-
-  /// Whether a new random profile is picked for every visit.
   Future<bool> loadRandomizeEachVisit();
-
   Future<void> saveRandomizeEachVisit(bool enabled);
+
+  Future<List<ProfileHistoryEntry>> loadHistory();
+  Future<void> saveHistory(List<ProfileHistoryEntry> entries);
 }
