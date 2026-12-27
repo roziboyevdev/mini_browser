@@ -1,0 +1,22 @@
+{
+  "manifest_version": 2,
+  "name": "Mini Browser Profile Bridge",
+  "version": "1.0.0",
+  "description": "Applies active Device Profile Client Hints and navigator metadata without X-Requested-With.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "profile@mini_browser",
+      "strict_min_version": "102.0"
+    }
+  },
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>",
+    "geckoViewAddons",
+    "nativeMessaging"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  }
+}
