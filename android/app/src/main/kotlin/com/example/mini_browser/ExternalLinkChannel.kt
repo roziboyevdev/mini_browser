@@ -4,32 +4,23 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import io.flutter.plugins.webviewflutter.WebViewFlutterAndroidExternalApi
 import java.net.URISyntaxException
 
 /**
  * Lets the browser hand links it cannot render to other apps.
  *
  * Dart → native:
- *  - `intercept {webViewId}`: start reporting external-scheme navigations of
- *    that WebView; answers `false` if its client cannot be wrapped.
  *  - `open {url}`: launch the app for [url]; answers `{outcome}` where outcome
  *    is `launched`, `fallback` (with an http(s) `fallbackUrl`) or `notFound`.
  *
- * Native → Dart:
- *  - `onExternalLink {webViewId, url}`: a page tried to open [url]. Nothing is
- *    launched until Dart calls `open`, so the user can be asked first.
+ * Pages asking for such a link are reported by [GeckoTab]; nothing is launched
+ * until Dart calls `open`, so the user can be asked first.
  */
 class ExternalLinkChannel(
-    private val flutterEngine: FlutterEngine,
+    flutterEngine: FlutterEngine,
     private val activity: Activity,
 ) : MethodChannel.MethodCallHandler {
 
@@ -40,45 +31,9 @@ class ExternalLinkChannel(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "intercept" -> intercept(call, result)
             "open" -> result.success(open(call.argument<String>("url")))
             else -> result.notImplemented()
         }
-    }
-
-    private fun intercept(call: MethodCall, result: MethodChannel.Result) {
-        val webViewId = call.argument<Number>("webViewId")?.toLong()
-        if (webViewId == null) {
-            result.error("bad_args", "webViewId is required", null)
-            return
-        }
-        @Suppress("DEPRECATION") // The binding-based overload needs a plugin.
-        val webView = WebViewFlutterAndroidExternalApi.getWebView(flutterEngine, webViewId)
-        if (webView == null) {
-            result.error("no_webview", "No WebView with identifier $webViewId", null)
-            return
-        }
-        val current = currentClient(webView)
-        if (current == null) {
-            result.success(false)
-            return
-        }
-        if (current !is ExternalSchemeWebViewClient) {
-            webView.webViewClient = ExternalSchemeWebViewClient(current) { url ->
-                channel.invokeMethod(
-                    "onExternalLink",
-                    mapOf("webViewId" to webViewId, "url" to url),
-                )
-            }
-        }
-        result.success(true)
-    }
-
-    private fun currentClient(webView: WebView): WebViewClient? = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> webView.webViewClient
-        WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_CLIENT) ->
-            WebViewCompat.getWebViewClient(webView)
-        else -> null
     }
 
     private fun open(url: String?): Map<String, Any?> {

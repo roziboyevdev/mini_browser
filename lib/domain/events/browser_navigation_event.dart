@@ -23,6 +23,13 @@ final class ProgressChangedEvent extends BrowserNavigationEvent {
   final int progress;
 }
 
+/// The tab's address changed: the page was committed, possibly after a
+/// redirect, or it moved within itself (`history.pushState`, `#fragment`).
+final class UrlChangedEvent extends BrowserNavigationEvent {
+  const UrlChangedEvent(this.url);
+  final Uri url;
+}
+
 final class TitleChangedEvent extends BrowserNavigationEvent {
   const TitleChangedEvent(this.title);
   final String title;
@@ -52,4 +59,14 @@ final class ExternalLinkRequestedEvent extends BrowserNavigationEvent {
   /// Page that is still displayed after the cancellation, when known. It
   /// differs from the last started page if a redirect led to the link.
   final Uri? pageUrl;
+}
+
+/// The server answered the page requested as [from] with an HTTP redirect to
+/// [to]. The engine follows it on its own; other events report the outcome.
+final class ServerRedirectEvent extends BrowserNavigationEvent {
+  const ServerRedirectEvent({required this.from, required this.to});
+
+  /// First URL of the redirect chain.
+  final Uri from;
+  final Uri to;
 }

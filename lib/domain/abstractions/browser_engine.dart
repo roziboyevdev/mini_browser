@@ -1,9 +1,15 @@
 import 'package:flutter/widgets.dart';
 import 'package:mini_browser/domain/events/browser_navigation_event.dart';
+import 'package:mini_browser/domain/models/browser_engine_capabilities.dart';
 import 'package:mini_browser/domain/models/user_agent_client_hints.dart';
 
-/// Abstraction over a web rendering engine (WebView, test double, etc.).
+export 'package:mini_browser/domain/models/browser_engine_capabilities.dart';
+
+/// Abstraction over a web rendering engine (Gecko, WebKit, test double).
 abstract interface class BrowserEngine {
+  /// Capabilities exposed by the underlying native engine.
+  BrowserEngineCapabilities get capabilities;
+
   /// Stream of normalized navigation lifecycle events for the bound tab.
   Stream<BrowserNavigationEvent> get events;
 
@@ -16,7 +22,7 @@ abstract interface class BrowserEngine {
   /// Navigates one step forward in the engine's session history.
   Future<void> goForward();
 
-  /// Reloads the current page.
+  /// Reloads the current page within the existing session.
   Future<void> reload();
 
   /// Stops any active page load.
@@ -25,20 +31,28 @@ abstract interface class BrowserEngine {
   /// Updates JavaScript execution availability on this engine.
   Future<void> setJavaScriptEnabled(bool enabled);
 
-  /// Overrides the `User-Agent` sent with requests and exposed to scripts as
-  /// `navigator.userAgent`; `null` restores the engine's built-in default.
-  ///
-  /// Already loaded pages keep the previous value until they are reloaded.
+  /// Overrides the `User-Agent` header and `navigator.userAgent`, or `null`
+  /// to restore the engine default.
   Future<void> setUserAgent(String? userAgent);
 
-  /// Overrides the User-Agent Client Hints (`Sec-CH-UA*` headers and
-  /// `navigator.userAgentData`); `null` restores the engine's own hints.
-  ///
-  /// Engines that cannot override hints ignore the call.
+  /// Overrides Client Hints (`Sec-CH-UA*`) when supported by the engine.
   Future<void> setUserAgentClientHints(UserAgentClientHints? clientHints);
 
-  /// Reads back the `User-Agent` the engine currently reports.
+  /// Reads the effective `User-Agent` currently reported by the live engine.
   Future<String?> getUserAgent();
+
+  /// Clears HTTP caches without destroying cookies or session storage.
+  Future<void> clearCache();
+
+  /// Closes the current native session and creates a fresh one with updated
+  /// settings, keeping the platform view attached.
+  Future<void> recreateSession({
+    required bool javaScriptEnabled,
+    String? userAgent,
+    UserAgentClientHints? clientHints,
+    bool clearCache = true,
+    bool clearAllData = false,
+  });
 
   /// Clears stored cookies, cache, and local web storage.
   Future<void> clearBrowsingData();

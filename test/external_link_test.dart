@@ -30,7 +30,6 @@ void main() {
       bookmarkRepository: InMemoryBookmarkRepository(),
       historyRepository: InMemoryHistoryRepository(),
       settingsRepository: InMemorySettingsRepository(),
-      deviceProfileRepository: InMemoryDeviceProfileRepository(),
       externalLinkLauncher: launcher,
     );
   }
@@ -69,8 +68,10 @@ void main() {
 
     test('shows other links as they are', () {
       expect(
-        const ExternalLinkRequest(tabId: 't', url: 'tel:+998000000000')
-            .targetLabel,
+        const ExternalLinkRequest(
+          tabId: 't',
+          url: 'tel:+998000000000',
+        ).targetLabel,
         'tel:+998000000000',
       );
     });
@@ -149,26 +150,28 @@ void main() {
       viewModel.dispose();
     });
 
-    test('a redirect to an app link keeps showing the page still on screen',
-        () async {
-      final viewModel = createViewModel();
-      await viewModel.initialize();
-      await viewModel.navigateToInput('example.com');
-      final engine = factory.engines['tab-1']!;
+    test(
+      'a redirect to an app link keeps showing the page still on screen',
+      () async {
+        final viewModel = createViewModel();
+        await viewModel.initialize();
+        await viewModel.navigateToInput('example.com');
+        final engine = factory.engines['tab-1']!;
 
-      engine.emit(PageStartedEvent(Uri.parse('https://short.link/r/1')));
-      engine.emit(
-        ExternalLinkRequestedEvent(
-          'tel:0000',
-          pageUrl: Uri.parse('https://example.com'),
-        ),
-      );
-      await settle();
+        engine.emit(PageStartedEvent(Uri.parse('https://short.link/r/1')));
+        engine.emit(
+          ExternalLinkRequestedEvent(
+            'tel:0000',
+            pageUrl: Uri.parse('https://example.com'),
+          ),
+        );
+        await settle();
 
-      expect(viewModel.activeTab.url, Uri.parse('https://example.com'));
-      expect(viewModel.activeTab.status, BrowserLoadStatus.loaded);
-      viewModel.dispose();
-    });
+        expect(viewModel.activeTab.url, Uri.parse('https://example.com'));
+        expect(viewModel.activeTab.status, BrowserLoadStatus.loaded);
+        viewModel.dispose();
+      },
+    );
 
     test('dismissing drops the request without launching', () async {
       final viewModel = createViewModel();
@@ -186,26 +189,28 @@ void main() {
       viewModel.dispose();
     });
 
-    test('loads the web fallback in the same tab when no app is installed',
-        () async {
-      final viewModel = createViewModel();
-      await viewModel.initialize();
-      launcher.outcome =
-          ExternalLinkFallback(Uri.parse('https://example.com/get-app'));
-      factory.engines['tab-1']!.emit(
-        const ExternalLinkRequestedEvent(_playIntent),
-      );
-      await settle();
+    test(
+      'loads the web fallback in the same tab when no app is installed',
+      () async {
+        final viewModel = createViewModel();
+        await viewModel.initialize();
+        launcher.outcome = ExternalLinkFallback(
+          Uri.parse('https://example.com/get-app'),
+        );
+        factory.engines['tab-1']!.emit(
+          const ExternalLinkRequestedEvent(_playIntent),
+        );
+        await settle();
 
-      await viewModel.openExternalLink();
+        await viewModel.openExternalLink();
 
-      expect(
-        factory.engines['tab-1']!.loadedUris,
-        [Uri.parse('https://example.com/get-app')],
-      );
-      expect(viewModel.activeExternalLinkRequest, isNull);
-      viewModel.dispose();
-    });
+        expect(factory.engines['tab-1']!.loadedUris, [
+          Uri.parse('https://example.com/get-app'),
+        ]);
+        expect(viewModel.activeExternalLinkRequest, isNull);
+        viewModel.dispose();
+      },
+    );
 
     test('reports a missing app and does not retry it', () async {
       final viewModel = createViewModel();

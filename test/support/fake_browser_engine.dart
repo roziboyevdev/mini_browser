@@ -8,24 +8,43 @@ import 'package:mini_browser/domain/models/user_agent_client_hints.dart';
 
 /// Test double implementing [BrowserEngine] without platform WebView channels.
 final class FakeBrowserEngine implements BrowserEngine {
-  FakeBrowserEngine(this.tabId);
+  FakeBrowserEngine(
+    this.tabId, {
+    String? userAgent,
+    UserAgentClientHints? clientHints,
+    BrowserEngineCapabilities? capabilities,
+  }) : _capabilities = capabilities ?? defaultCapabilities {
+    _userAgent = userAgent;
+    _clientHints = clientHints;
+  }
+
+  static const BrowserEngineCapabilities defaultCapabilities =
+      BrowserEngineCapabilities.geckoAndroid;
+
+  static const String defaultUserAgent =
+      'Mozilla/5.0 (Android 15; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0';
 
   final String tabId;
+  final BrowserEngineCapabilities _capabilities;
   final StreamController<BrowserNavigationEvent> _events =
       StreamController<BrowserNavigationEvent>.broadcast();
 
-  /// System default reported while no override is set.
-  static const String defaultUserAgent = 'FakeEngine/1.0 (default)';
-
   final List<Uri> loadedUris = [];
-
-  /// `User-Agent` in effect for each load, in the same order as [loadedUris].
-  final List<String> requestUserAgents = [];
   bool javaScriptEnabled = true;
-  String? userAgentOverride;
-  UserAgentClientHints? clientHintsOverride;
+  String? _userAgent;
+  UserAgentClientHints? _clientHints;
   int clearCount = 0;
+  int clearCacheCount = 0;
+  int reloadCount = 0;
+  int recreateCount = 0;
+  int clearAllOnRecreateCount = 0;
   bool disposed = false;
+
+  String? get userAgentOverride => _userAgent;
+  UserAgentClientHints? get clientHintsOverride => _clientHints;
+
+  @override
+  BrowserEngineCapabilities get capabilities => _capabilities;
 
   @override
   Stream<BrowserNavigationEvent> get events => _events.stream;
@@ -39,7 +58,6 @@ final class FakeBrowserEngine implements BrowserEngine {
   @override
   Future<void> loadUrl(Uri uri) async {
     loadedUris.add(uri);
-    requestUserAgents.add(userAgentOverride ?? defaultUserAgent);
     emit(PageStartedEvent(uri));
     emit(const ProgressChangedEvent(60));
     emit(
@@ -59,6 +77,7 @@ final class FakeBrowserEngine implements BrowserEngine {
 
   @override
   Future<void> reload() async {
+    reloadCount += 1;
     if (loadedUris.isNotEmpty) {
       await loadUrl(loadedUris.last);
     }
@@ -74,18 +93,43 @@ final class FakeBrowserEngine implements BrowserEngine {
 
   @override
   Future<void> setUserAgent(String? userAgent) async {
-    userAgentOverride = userAgent;
+    _userAgent = userAgent;
   }
 
   @override
   Future<void> setUserAgentClientHints(
     UserAgentClientHints? clientHints,
   ) async {
-    clientHintsOverride = clientHints;
+    _clientHints = clientHints;
   }
 
   @override
-  Future<String?> getUserAgent() async => userAgentOverride ?? defaultUserAgent;
+  Future<String?> getUserAgent() async => _userAgent ?? defaultUserAgent;
+
+  @override
+  Future<void> clearCache() async {
+    clearCacheCount += 1;
+  }
+
+  @override
+  Future<void> recreateSession({
+    required bool javaScriptEnabled,
+    String? userAgent,
+    UserAgentClientHints? clientHints,
+    bool clearCache = true,
+    bool clearAllData = false,
+  }) async {
+    recreateCount += 1;
+    this.javaScriptEnabled = javaScriptEnabled;
+    _userAgent = userAgent;
+    _clientHints = clientHints;
+    if (clearAllData) {
+      clearAllOnRecreateCount += 1;
+      clearCount += 1;
+    } else if (clearCache) {
+      clearCacheCount += 1;
+    }
+  }
 
   @override
   Future<void> clearBrowsingData() async {
@@ -109,7 +153,11 @@ final class FakeBrowserEngine implements BrowserEngine {
 }
 
 final class FakeBrowserEngineFactory implements BrowserEngineFactory {
+  FakeBrowserEngineFactory({this.capabilities});
+
+  final BrowserEngineCapabilities? capabilities;
   final Map<String, FakeBrowserEngine> engines = {};
+  final List<FakeBrowserEngine> createdEngines = [];
 
   @override
   BrowserEngine createEngine(
@@ -118,11 +166,14 @@ final class FakeBrowserEngineFactory implements BrowserEngineFactory {
     String? userAgent,
     UserAgentClientHints? clientHints,
   }) {
-    final engine = FakeBrowserEngine(tabId)
-      ..javaScriptEnabled = javaScriptEnabled
-      ..userAgentOverride = userAgent
-      ..clientHintsOverride = clientHints;
+    final engine = FakeBrowserEngine(
+      tabId,
+      userAgent: userAgent,
+      clientHints: clientHints,
+      capabilities: capabilities,
+    )..javaScriptEnabled = javaScriptEnabled;
     engines[tabId] = engine;
+    createdEngines.add(engine);
     return engine;
   }
 }

@@ -1,77 +1,39 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:mini_browser/data/platform/android_external_link_bridge.dart';
 import 'package:mini_browser/domain/abstractions/browser_engine.dart';
 import 'package:mini_browser/domain/events/browser_navigation_event.dart';
-import 'package:mini_browser/domain/models/external_link_request.dart';
+import 'package:mini_browser/domain/models/device_profile.dart';
 import 'package:mini_browser/domain/models/user_agent_client_hints.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-import 'package:webview_flutter_android/webview_flutter_android.dart';
 
-/// [BrowserEngine] implementation backed by `webview_flutter`.
+/// [BrowserEngine] for iOS and macOS, where `webview_flutter` wraps the
+/// system's WebKit. Android uses `GeckoBrowserEngine` instead.
 final class WebViewFlutterEngine implements BrowserEngine {
   WebViewFlutterEngine({
     required bool javaScriptEnabled,
     String? userAgent,
-    UserAgentClientHints? clientHints,
   }) : _controller = WebViewController() {
     _configureController(javaScriptEnabled: javaScriptEnabled);
-    // Applied before the first navigation so every request carries them.
     if (userAgent != null) {
       unawaited(_controller.setUserAgent(userAgent));
     }
-    if (clientHints != null) {
-      unawaited(setUserAgentClientHints(clientHints));
-    }
-    _interceptExternalLinks();
   }
 
-  /// Native WebView identifier while external links are being intercepted.
-  int? _interceptedWebViewId;
-
-  /// Must run after the navigation delegate is set: the native side wraps the
-  /// WebView client installed by it.
-  void _interceptExternalLinks() {
-    final platform = _controller.platform;
-    if (platform is! AndroidWebViewController) return;
-    final webViewId = platform.webViewIdentifier;
-    _interceptedWebViewId = webViewId;
-    unawaited(
-      AndroidExternalLinkBridge.instance.intercept(
-        webViewId,
-        (url) => unawaited(_emitExternalLink(url)),
-      ),
-    );
-  }
-
-  Future<void> _emitExternalLink(String url) async {
-    Uri? pageUrl;
-    try {
-      final current = await _controller.currentUrl();
-      pageUrl = current == null ? null : Uri.tryParse(current);
-    } catch (_) {
-      pageUrl = null;
-    }
-    if (pageUrl != null && ExternalLinkRequest.isExternal(pageUrl)) {
-      pageUrl = null;
-    }
-    _emit(ExternalLinkRequestedEvent(url, pageUrl: pageUrl));
-  }
-
-  /// Native bridge (see `WebViewIdentityChannel.kt`) for WebView settings the
-  /// `webview_flutter` API does not expose.
-  static const MethodChannel _identityChannel =
-      MethodChannel('mini_browser/webview_identity');
+  static const BrowserEngineCapabilities webKitCapabilities =
+      BrowserEngineCapabilities(
+    engineFamily: ProfileBrowserEngine.webkit,
+    platformOs: 'iOS',
+    supportsUserAgentOverride: true,
+    supportsClientHintsOverride: false,
+    supportsSessionRecreation: false,
+  );
 
   final WebViewController _controller;
+
   final StreamController<BrowserNavigationEvent> _eventController =
       StreamController<BrowserNavigationEvent>.broadcast();
   bool _disposed = false;
-
-  /// Set while the last main-frame load ended in a cancelled app link.
-  bool _loadCancelled = false;
 
   void _configureController({required bool javaScriptEnabled}) {
     _controller
@@ -83,29 +45,16 @@ final class WebViewFlutterEngine implements BrowserEngine {
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (int progress) {
-            // After a cancelled app link the WebView still reports stale
-            // progress of the load that will never finish.
-            if (_loadCancelled && progress < 100) return;
             _emit(ProgressChangedEvent(progress));
           },
           onPageStarted: (String url) {
             final uri = Uri.tryParse(url);
-            // The WebView also reports cancelled app links as pages.
-            if (uri != null && !ExternalLinkRequest.isExternal(uri)) {
-              _loadCancelled = false;
-              _emit(PageStartedEvent(uri));
-            }
+            if (uri != null) _emit(PageStartedEvent(uri));
             unawaited(_publishHistoryState());
           },
           onPageFinished: (String url) {
             final uri = Uri.tryParse(url);
-            if (uri != null && ExternalLinkRequest.isExternal(uri)) {
-              // A cancelled app link: no page finished, but loading is over.
-              _loadCancelled = true;
-              _emit(const ProgressChangedEvent(100));
-            } else if (uri != null) {
-              unawaited(_emitPageFinished(uri));
-            }
+            if (uri != null) unawaited(_emitPageFinished(uri));
             unawaited(_publishHistoryState());
           },
           onWebResourceError: (WebResourceError error) {
@@ -149,6 +98,9 @@ final class WebViewFlutterEngine implements BrowserEngine {
   }
 
   @override
+  BrowserEngineCapabilities get capabilities => webKitCapabilities;
+
+  @override
   Stream<BrowserNavigationEvent> get events => _eventController.stream;
 
   @override
@@ -190,23 +142,30 @@ final class WebViewFlutterEngine implements BrowserEngine {
   @override
   Future<void> setUserAgentClientHints(
     UserAgentClientHints? clientHints,
-  ) async {
-    final platform = _controller.platform;
-    if (platform is! AndroidWebViewController) return;
-    try {
-      await _identityChannel.invokeMethod<bool>('setUserAgentMetadata', {
-        'webViewId': platform.webViewIdentifier,
-        'metadata': clientHints?.toMap(),
-      });
-    } on PlatformException {
-      // The WebView is gone or rejected the data; it keeps its own hints.
-    } on MissingPluginException {
-      // Host activity without the bridge; the WebView keeps its own hints.
-    }
-  }
+  ) async {}
 
   @override
   Future<String?> getUserAgent() => _controller.getUserAgent();
+
+  @override
+  Future<void> clearCache() => _controller.clearCache();
+
+  @override
+  Future<void> recreateSession({
+    required bool javaScriptEnabled,
+    String? userAgent,
+    UserAgentClientHints? clientHints,
+    bool clearCache = true,
+    bool clearAllData = false,
+  }) async {
+    await setJavaScriptEnabled(javaScriptEnabled);
+    await setUserAgent(userAgent);
+    if (clearAllData) {
+      await clearBrowsingData();
+    } else if (clearCache) {
+      await this.clearCache();
+    }
+  }
 
   @override
   Future<void> clearBrowsingData() async {
@@ -223,10 +182,6 @@ final class WebViewFlutterEngine implements BrowserEngine {
   @override
   void dispose() {
     _disposed = true;
-    final webViewId = _interceptedWebViewId;
-    if (webViewId != null) {
-      AndroidExternalLinkBridge.instance.release(webViewId);
-    }
     unawaited(_eventController.close());
   }
 }
@@ -245,7 +200,6 @@ final class WebViewFlutterEngineFactory implements BrowserEngineFactory {
     return WebViewFlutterEngine(
       javaScriptEnabled: javaScriptEnabled,
       userAgent: userAgent,
-      clientHints: clientHints,
     );
   }
 }

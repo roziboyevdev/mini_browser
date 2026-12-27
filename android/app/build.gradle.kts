@@ -6,7 +6,8 @@ plugins {
 
 android {
     namespace = "com.example.mini_browser"
-    compileSdk = flutter.compileSdkVersion
+    // Required by GeckoView's AndroidX dependencies.
+    compileSdk = maxOf(37, flutter.compileSdkVersion)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -19,7 +20,8 @@ android {
         applicationId = "com.example.mini_browser"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // GeckoView supports Android 8.0 and newer.
+        minSdk = maxOf(26, flutter.minSdkVersion)
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -27,6 +29,12 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    packaging {
+        // GeckoView's native libraries are large; compressed they more than
+        // halve the download.
+        jniLibs.useLegacyPackaging = true
     }
 
     buildTypes {
@@ -49,7 +57,9 @@ flutter {
 }
 
 dependencies {
-    // Client Hints override (UserAgentMetadata). Kept on the same version
-    // that webview_flutter_android itself bundles.
-    implementation("androidx.webkit:webkit:1.15.0")
+    // Browser engine (Firefox's Gecko) rendering every page on Android.
+    implementation("org.mozilla.geckoview:geckoview:162.0.20261218144139")
+
+    // Material 3 Expressive theme and components for the dialogs web pages open.
+    implementation("com.google.android.material:material:1.14.0")
 }
