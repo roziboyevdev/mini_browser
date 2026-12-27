@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:mini_browser/data/repositories/in_memory_repositories.dart';
 import 'package:mini_browser/domain/abstractions/browser_engine.dart';
 import 'package:mini_browser/domain/abstractions/external_link_launcher.dart';
 import 'package:mini_browser/domain/abstractions/session_policy.dart';
@@ -12,6 +12,9 @@ import 'package:mini_browser/domain/events/browser_navigation_event.dart';
 import 'package:mini_browser/domain/models/browser_models.dart';
 import 'package:mini_browser/domain/models/device_profile.dart';
 import 'package:mini_browser/domain/models/external_link_request.dart';
+import 'package:mini_browser/domain/models/server_redirect_notice.dart';
+import 'package:mini_browser/domain/services/device_profile_discovery.dart';
+import 'package:mini_browser/domain/services/profile_verification_evaluator.dart';
 import 'package:mini_browser/domain/services/random_device_profile.dart';
 import 'package:mini_browser/domain/services/url_resolver.dart';
 
@@ -21,13 +24,20 @@ final class _TabSession {
     required this.tab,
     required this.engine,
     required this.subscription,
+    this.activeProfile,
   });
 
   BrowserTab tab;
   final BrowserEngine engine;
 
-  /// Profile picked for this tab's current visit while random mode is on.
-  DeviceProfile? randomProfile;
+  /// Profile currently applied to this tab's native session.
+  DeviceProfile? activeProfile;
+
+  /// Increments whenever the underlying native session is recreated.
+  int sessionGeneration = 1;
+
+  /// Set while the tab shows an app store the server redirected it to.
+  ServerRedirectNotice? redirectNotice;
   final StreamSubscription<BrowserNavigationEvent> subscription;
 
   void dispose() {
@@ -36,7 +46,8 @@ final class _TabSession {
   }
 }
 
-/// ViewModel coordinating tabs, navigation commands, bookmarks, history, and settings.
+/// ViewModel coordinating tabs, navigation commands, bookmarks, history,
+/// settings, and dynamic catalog-driven Device Profile management.
 final class BrowserViewModel extends ChangeNotifier {
   BrowserViewModel({
     required this._engineFactory,
@@ -44,25 +55,23 @@ final class BrowserViewModel extends ChangeNotifier {
     required this._bookmarkRepository,
     required this._historyRepository,
     required this._settingsRepository,
-    required this._deviceProfileRepository,
     required this._externalLinkLauncher,
-    bool? supportsDeviceProfiles,
+    DeviceProfileCatalogRepository? deviceProfileRepository,
+    this.supportsDeviceProfiles = true,
     Random? random,
-  })  : supportsDeviceProfiles = supportsDeviceProfiles ??
-            defaultTargetPlatform == TargetPlatform.android,
-        _random = random ?? Random();
+  }) : _deviceProfileRepository =
+           deviceProfileRepository ?? InMemoryDeviceProfileCatalogRepository(),
+       _random = random ?? Random();
 
   final BrowserEngineFactory _engineFactory;
   final UrlResolver _urlResolver;
   final BookmarkRepository _bookmarkRepository;
   final HistoryRepository _historyRepository;
   final SettingsRepository _settingsRepository;
-  final DeviceProfileRepository _deviceProfileRepository;
   final ExternalLinkLauncher _externalLinkLauncher;
+  final DeviceProfileCatalogRepository _deviceProfileRepository;
   final Random _random;
 
-  /// Device profiles spoof an Android Chrome identity, so they are only
-  /// applied when the app itself runs on Android.
   final bool supportsDeviceProfiles;
 
   final List<_TabSession> _sessions = [];
@@ -72,9 +81,12 @@ final class BrowserViewModel extends ChangeNotifier {
   List<BookmarkItem> _bookmarks = const [];
   List<HistoryEntry> _history = const [];
   BrowserSettings _settings = const BrowserSettings();
+
+  List<DeviceProfile> _catalog = const [];
   DeviceProfile? _activeDeviceProfile;
-  List<DeviceProfile> _savedDeviceProfiles = const [];
   bool _randomDeviceProfile = false;
+  List<ProfileHistoryEntry> _profileHistory = const [];
+
   ExternalLinkRequest? _externalLinkRequest;
   bool _initialized = false;
 
@@ -91,30 +103,64 @@ final class BrowserViewModel extends ChangeNotifier {
   SessionPrivacyPolicy get privacyPolicy =>
       SessionPrivacyPolicy.fromMode(_settings.privacyMode);
 
-  /// Profile applied to the visible tab, or `null` while the engine default
-  /// UA is in use. In random mode this is the tab's profile for its current
-  /// visit rather than the fixed selection.
+  /// Full auto-discovered device profile catalog loaded from JSON.
+  List<DeviceProfile> get deviceCatalog => _catalog;
+
+  /// Verified subset eligible for random selection and test rotation.
+  List<DeviceProfile> get verifiedProfiles => _catalog
+      .where((profile) => profile.verificationStatus.isVerified)
+      .toList(growable: false);
+
+  /// Verified subset carrying Client Hints (`Sec-CH-UA*`), used by default
+  /// random rotation when supported by the active engine.
+  List<DeviceProfile> get verifiedRandomPool {
+    final verified = verifiedProfiles;
+    final supportsHints = _sessions.isNotEmpty
+        ? activeEngine.capabilities.supportsClientHintsOverride
+        : BrowserEngineCapabilities.geckoAndroid.supportsClientHintsOverride;
+    if (!supportsHints) return verified;
+    final hinted = verified
+        .where((profile) => profile.clientHints != null)
+        .toList(growable: false);
+    return hinted.isNotEmpty ? hinted : verified;
+  }
+
+  /// Catalog entry marked as default, or the first verified entry if none.
+  DeviceProfile? get defaultCatalogProfile {
+    for (final profile in _catalog) {
+      if (profile.isDefault && profile.verificationStatus.isVerified) {
+        return profile;
+      }
+    }
+    final verified = verifiedProfiles;
+    return verified.isNotEmpty ? verified.first : null;
+  }
+
+  /// Profile bound to the visible tab, or `null` when engine native defaults
+  /// are active.
   DeviceProfile? get activeDeviceProfile {
-    if (_randomDeviceProfile && _sessions.isNotEmpty) {
-      return _sessions[_activeIndex].randomProfile;
+    if (_sessions.isNotEmpty) {
+      return _sessions[_activeIndex].activeProfile;
     }
     return _activeDeviceProfile;
   }
 
-  /// Whether every visit (address bar, bookmark, history, reload) gets a new
-  /// random device profile instead of the fixed selection.
-  bool get randomDeviceProfileEnabled => _randomDeviceProfile;
-  List<DeviceProfile> get savedDeviceProfiles => _savedDeviceProfiles;
+  /// Native session generation counter for the active tab (starts at 1 and
+  /// increments every time a fresh native session is created).
+  int get activeSessionGeneration =>
+      _sessions.isEmpty ? 0 : _sessions[_activeIndex].sessionGeneration;
 
-  /// Pending request of the visible tab's page to open another app, if any.
+  bool get randomDeviceProfileEnabled => _randomDeviceProfile;
+  List<ProfileHistoryEntry> get profileHistory => _profileHistory;
+
   ExternalLinkRequest? get activeExternalLinkRequest {
     final request = _externalLinkRequest;
     if (request == null || _sessions.isEmpty) return null;
     return request.tabId == activeTab.id ? request : null;
   }
 
-  /// `User-Agent` override handed to engines; `null` means engine default.
-  String? get userAgentOverride => activeDeviceProfile?.userAgent;
+  ServerRedirectNotice? get activeRedirectNotice =>
+      _sessions.isEmpty ? null : _sessions[_activeIndex].redirectNotice;
 
   bool get isActiveTabBookmarked {
     final activeUrl = activeTab.url?.toString();
@@ -122,31 +168,54 @@ final class BrowserViewModel extends ChangeNotifier {
     return _bookmarks.any((item) => item.url == activeUrl);
   }
 
-  /// Exposes the engine widget for the tab at [index] inside an [IndexedStack].
   Widget buildTabView(int index) {
     final session = _sessions[index];
     return session.engine.buildView(key: ValueKey<String>(session.tab.id));
   }
 
-  /// Loads initial settings, bookmarks, history, and creates the first tab.
+  /// Loads initial settings, bookmarks, history, profile catalog, and creates
+  /// the first tab session.
   Future<void> initialize() async {
     if (_initialized) return;
     _settings = await _settingsRepository.load();
     _bookmarks = await _bookmarkRepository.getAll();
     _history = await _historyRepository.getAll();
+
     if (supportsDeviceProfiles) {
-      _activeDeviceProfile = await _deviceProfileRepository.loadActive();
-      _savedDeviceProfiles = await _deviceProfileRepository.getSaved();
-      _randomDeviceProfile =
-          await _deviceProfileRepository.loadRandomizeEachVisit();
+      _catalog = await _deviceProfileRepository.loadCatalog();
+      _randomDeviceProfile = await _deviceProfileRepository
+          .loadRandomizeEachVisit();
+      _profileHistory = await _deviceProfileRepository.loadHistory();
+      final activeId = await _deviceProfileRepository.loadActiveProfileId();
+      if (activeId != null) {
+        _activeDeviceProfile = _findCatalogProfile(activeId);
+      } else if (!_randomDeviceProfile) {
+        _activeDeviceProfile = defaultCatalogProfile;
+      }
     }
+
     final session = _createSession(switchToNew: true);
     await privacyPolicy.onTabCreated(session.engine);
+    if (supportsDeviceProfiles && session.activeProfile != null) {
+      await _recordProfileHistory(
+        session.activeProfile!,
+        trigger: _randomDeviceProfile
+            ? ProfileSelectionTrigger.random
+            : ProfileSelectionTrigger.initial,
+        sessionNumber: session.sessionGeneration,
+      );
+    }
     _initialized = true;
     notifyListeners();
   }
 
-  /// Creates a new tab and optionally navigates it to [initialUrl].
+  DeviceProfile? _findCatalogProfile(String id) {
+    for (final profile in _catalog) {
+      if (profile.id == id) return profile;
+    }
+    return null;
+  }
+
   Future<void> createTab({String? initialUrl}) async {
     final session = _createSession(switchToNew: true);
     notifyListeners();
@@ -156,7 +225,6 @@ final class BrowserViewModel extends ChangeNotifier {
     }
   }
 
-  /// Switches the active tab to the one matching [tabId].
   void switchTab(String tabId) {
     final targetIndex = _sessions.indexWhere((s) => s.tab.id == tabId);
     if (targetIndex == -1 || targetIndex == _activeIndex) return;
@@ -164,7 +232,6 @@ final class BrowserViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Closes the tab matching [tabId], resetting to a fresh tab if it was the last one.
   Future<void> closeTab(String tabId) async {
     final index = _sessions.indexWhere((s) => s.tab.id == tabId);
     if (index == -1) return;
@@ -193,13 +260,21 @@ final class BrowserViewModel extends ChangeNotifier {
     removed.dispose();
   }
 
-  /// Resolves [rawInput] via [UrlResolver] and loads it in the active tab.
+  /// Where submitting [rawInput] in the omnibox would lead, or `null` when it
+  /// is empty.
+  Uri? resolveInput(String rawInput) =>
+      _urlResolver.resolve(rawInput, searchEngine: _settings.searchEngine);
+
   Future<void> navigateToInput(String rawInput) async {
     if (_sessions.isEmpty) return;
     await _navigateSession(_sessions[_activeIndex], rawInput);
   }
 
-  /// Dispatches a [NavigationCommand] cleanly using Dart 3 exhaustive switching.
+  /// Dispatches navigation commands.
+  ///
+  /// When [NavigationCommand.reload] runs while random profile rotation is
+  /// enabled, it picks a new verified profile, recreates the native session,
+  /// and reloads the current URL cleanly rather than reusing the old session.
   Future<void> executeCommand(NavigationCommand command) async {
     if (_sessions.isEmpty) return;
     final session = _sessions[_activeIndex];
@@ -209,8 +284,15 @@ final class BrowserViewModel extends ChangeNotifier {
       case NavigationCommand.forward:
         await session.engine.goForward();
       case NavigationCommand.reload:
-        await _rotateRandomProfile(session);
-        await session.engine.reload();
+        if (supportsDeviceProfiles && _randomDeviceProfile) {
+          await _rotateProfileAndRecreateSession(
+            session,
+            trigger: ProfileSelectionTrigger.refresh,
+            reloadCurrentUrl: true,
+          );
+        } else {
+          await session.engine.reload();
+        }
       case NavigationCommand.stop:
         await session.engine.stopLoading();
         session.tab = session.tab.copyWith(
@@ -220,6 +302,7 @@ final class BrowserViewModel extends ChangeNotifier {
         notifyListeners();
       case NavigationCommand.home:
         await privacyPolicy.onTabResetOrClosed(session.engine);
+        session.redirectNotice = null;
         session.tab = session.tab.copyWith(
           title: 'Yangi sahifa',
           clearUrl: true,
@@ -233,7 +316,6 @@ final class BrowserViewModel extends ChangeNotifier {
     }
   }
 
-  /// Toggles bookmark state for the currently active tab's URL.
   Future<void> toggleBookmarkForActiveTab() async {
     final uri = activeTab.url;
     if (uri == null) return;
@@ -255,21 +337,18 @@ final class BrowserViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Removes a bookmark by [url].
   Future<void> removeBookmark(String url) async {
     await _bookmarkRepository.removeByUrl(url);
     _bookmarks = await _bookmarkRepository.getAll();
     notifyListeners();
   }
 
-  /// Clears all saved history entries.
   Future<void> clearHistory() async {
     await _historyRepository.clear();
     _history = const [];
     notifyListeners();
   }
 
-  /// Clears cookies, cache, and local storage across all open engines.
   Future<void> clearBrowsingData() async {
     for (final session in _sessions) {
       await session.engine.clearBrowsingData();
@@ -277,14 +356,12 @@ final class BrowserViewModel extends ChangeNotifier {
     await clearHistory();
   }
 
-  /// Updates the default search engine preference.
   Future<void> updateSearchEngine(SearchEngine engine) async {
     _settings = _settings.copyWith(searchEngine: engine);
     await _settingsRepository.save(_settings);
     notifyListeners();
   }
 
-  /// Updates the active [PrivacyMode] and clears retained data if ephemeral.
   Future<void> updatePrivacyMode(PrivacyMode mode) async {
     _settings = _settings.copyWith(privacyMode: mode);
     await _settingsRepository.save(_settings);
@@ -295,11 +372,11 @@ final class BrowserViewModel extends ChangeNotifier {
     }
   }
 
-  /// Clears all cookies, cache, storage, and resets the active tab to home.
   Future<void> burnActiveSession() async {
     await clearBrowsingData();
     if (_sessions.isEmpty) return;
     final session = _sessions[_activeIndex];
+    session.redirectNotice = null;
     session.tab = session.tab.copyWith(
       title: 'Yangi sahifa',
       clearUrl: true,
@@ -312,7 +389,6 @@ final class BrowserViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Toggles JavaScript support across all active tabs and persists the setting.
   Future<void> setJavaScriptEnabled(bool enabled) async {
     _settings = _settings.copyWith(javaScriptEnabled: enabled);
     await _settingsRepository.save(_settings);
@@ -322,15 +398,10 @@ final class BrowserViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Opens the pending external link in its app after the user agreed to it.
-  ///
-  /// Falls back to the link's web page when it names one, and otherwise keeps
-  /// the request flagged as [ExternalLinkRequest.appNotFound].
   Future<void> openExternalLink() async {
     final request = activeExternalLinkRequest;
     if (request == null || request.appNotFound) return;
     final outcome = await _externalLinkLauncher.open(request.url);
-    // The user may have dismissed it or navigated away in the meantime.
     if (_externalLinkRequest != request) return;
 
     switch (outcome) {
@@ -350,60 +421,144 @@ final class BrowserViewModel extends ChangeNotifier {
     }
   }
 
-  /// Declines (or closes) the pending external link prompt.
   void dismissExternalLink() {
     if (_externalLinkRequest == null) return;
     _externalLinkRequest = null;
     notifyListeners();
   }
 
-  /// Applies [profile] to every tab and remembers it as the active one.
-  ///
-  /// With [saveToLibrary] the profile is also stored for later reuse.
+  void dismissRedirectNotice() {
+    if (activeRedirectNotice == null) return;
+    _sessions[_activeIndex].redirectNotice = null;
+    notifyListeners();
+  }
+
+  // --- Dynamic Device Profile Management ---
+
+  /// Applies [profile] manually across sessions, ending random mode and
+  /// recreating the native session cleanly.
   Future<void> applyDeviceProfile(
     DeviceProfile profile, {
-    bool saveToLibrary = false,
+    ProfileSelectionTrigger trigger = ProfileSelectionTrigger.manual,
   }) async {
     if (!supportsDeviceProfiles) return;
-    if (saveToLibrary) {
-      await _deviceProfileRepository.save(profile);
-      _savedDeviceProfiles = await _deviceProfileRepository.getSaved();
+    _randomDeviceProfile = false;
+    _activeDeviceProfile = profile;
+    await _deviceProfileRepository.saveRandomizeEachVisit(false);
+    await _deviceProfileRepository.saveActiveProfileId(profile.id);
+
+    for (final session in List<_TabSession>.of(_sessions)) {
+      await _recreateSessionForProfile(
+        session,
+        profile,
+        reloadCurrentUrl: session.tab.url != null,
+      );
     }
-    await _setActiveDeviceProfile(profile);
+
+    if (_sessions.isNotEmpty) {
+      await _recordProfileHistory(
+        profile,
+        trigger: trigger,
+        sessionNumber: _sessions[_activeIndex].sessionGeneration,
+      );
+    }
+    notifyListeners();
   }
 
-  /// Drops the active profile so engines fall back to their default UA.
+  /// Applies the catalog's default verified profile (or engine default if none).
+  Future<void> applyDefaultDeviceProfile() async {
+    final fallback = defaultCatalogProfile;
+    if (fallback == null) {
+      await resetDeviceProfile();
+    } else {
+      await applyDeviceProfile(
+        fallback,
+        trigger: ProfileSelectionTrigger.initial,
+      );
+    }
+  }
+
+  /// Clears profile overrides and recreates clean native default sessions.
   Future<void> resetDeviceProfile() async {
     if (!supportsDeviceProfiles) return;
-    await _setActiveDeviceProfile(null);
+    _randomDeviceProfile = false;
+    _activeDeviceProfile = null;
+    await _deviceProfileRepository.saveRandomizeEachVisit(false);
+    await _deviceProfileRepository.saveActiveProfileId(null);
+
+    for (final session in List<_TabSession>.of(_sessions)) {
+      await _recreateSessionForProfile(
+        session,
+        null,
+        reloadCurrentUrl: session.tab.url != null,
+      );
+    }
+
+    if (_sessions.isNotEmpty) {
+      final ua = await readEffectiveUserAgent();
+      await _recordRawHistory(
+        profileId: 'native_default',
+        profileName: 'Standart (Native GeckoView)',
+        browserLabel: ua ?? 'GeckoView',
+        status: ProfileVerificationStatus.verified,
+        trigger: ProfileSelectionTrigger.reset,
+        sessionNumber: _sessions[_activeIndex].sessionGeneration,
+      );
+    }
+    notifyListeners();
   }
 
-  /// Turns random mode on or off.
-  ///
-  /// While on, every tab gets a freshly picked profile for each visit. Turning
-  /// it off brings back the fixed profile chosen before (or the engine
-  /// default). Open pages are reloaded either way.
+  /// Enables or disables automatic verified-only random rotation on refresh
+  /// and new visits.
   Future<void> setRandomDeviceProfile(bool enabled) async {
     if (!supportsDeviceProfiles || enabled == _randomDeviceProfile) return;
     _randomDeviceProfile = enabled;
     await _deviceProfileRepository.saveRandomizeEachVisit(enabled);
-    for (final session in List<_TabSession>.of(_sessions)) {
-      session.randomProfile = enabled
-          ? RandomDeviceProfile.next(_random, previous: session.randomProfile)
-          : null;
+
+    if (enabled) {
+      for (final session in List<_TabSession>.of(_sessions)) {
+        await _rotateProfileAndRecreateSession(
+          session,
+          trigger: ProfileSelectionTrigger.random,
+          reloadCurrentUrl: session.tab.url != null,
+        );
+      }
+    } else {
+      for (final session in List<_TabSession>.of(_sessions)) {
+        await _recreateSessionForProfile(
+          session,
+          _activeDeviceProfile,
+          reloadCurrentUrl: session.tab.url != null,
+        );
+      }
     }
     notifyListeners();
-    await _applyProfilesToSessions();
   }
 
-  /// Removes a saved profile; the currently applied UA is left untouched.
-  Future<void> deleteSavedDeviceProfile(String id) async {
-    await _deviceProfileRepository.remove(id);
-    _savedDeviceProfiles = await _deviceProfileRepository.getSaved();
+  /// Starts a fresh native test session on the active tab (optionally picking
+  /// a new verified profile), clearing caches and resetting stale state.
+  Future<void> startNewTestSession({bool rotateProfile = true}) async {
+    if (!supportsDeviceProfiles || _sessions.isEmpty) return;
+    final session = _sessions[_activeIndex];
+    if (rotateProfile) {
+      await _rotateProfileAndRecreateSession(
+        session,
+        trigger: _randomDeviceProfile
+            ? ProfileSelectionTrigger.refresh
+            : ProfileSelectionTrigger.random,
+        reloadCurrentUrl: session.tab.url != null,
+      );
+    } else {
+      await _recreateSessionForProfile(
+        session,
+        session.activeProfile,
+        reloadCurrentUrl: session.tab.url != null,
+      );
+    }
     notifyListeners();
   }
 
-  /// Reads the `User-Agent` the active tab's engine really reports right now.
+  /// Reads the live `User-Agent` currently reported by the active engine.
   Future<String?> readEffectiveUserAgent() async {
     if (_sessions.isEmpty) return null;
     try {
@@ -413,65 +568,203 @@ final class BrowserViewModel extends ChangeNotifier {
     }
   }
 
-  /// Makes [profile] the fixed selection; choosing one ends random mode.
-  Future<void> _setActiveDeviceProfile(DeviceProfile? profile) async {
-    final wasRandom = _randomDeviceProfile;
-    final previousUserAgent = _activeDeviceProfile?.userAgent;
-    _activeDeviceProfile = profile;
-    await _deviceProfileRepository.saveActive(profile);
-    if (wasRandom) {
-      _randomDeviceProfile = false;
-      await _deviceProfileRepository.saveRandomizeEachVisit(false);
-      for (final session in _sessions) {
-        session.randomProfile = null;
-      }
-    }
-    notifyListeners();
-    if (!wasRandom && profile?.userAgent == previousUserAgent) return;
-    await _applyProfilesToSessions();
-  }
-
-  DeviceProfile? _profileFor(_TabSession session) =>
-      _randomDeviceProfile ? session.randomProfile : _activeDeviceProfile;
-
-  /// Pushes each tab's profile to its engine and reloads open pages.
-  Future<void> _applyProfilesToSessions() async {
-    for (final session in List<_TabSession>.of(_sessions)) {
-      final profile = _profileFor(session);
-      await session.engine.setUserAgent(profile?.userAgent);
-      await session.engine.setUserAgentClientHints(profile?.clientHints);
-      // A loaded document keeps the UA it was requested with, so reload it to
-      // re-request the page and refresh `navigator.userAgent`.
-      if (session.tab.url != null) {
-        await session.engine.reload();
-      }
-    }
-  }
-
-  /// In random mode, gives [session] a new profile for the visit that is
-  /// about to start. Links followed inside a page keep the visit's profile.
-  Future<void> _rotateRandomProfile(_TabSession session) async {
-    if (!_randomDeviceProfile) return;
-    final profile = RandomDeviceProfile.next(
-      _random,
-      previous: session.randomProfile,
+  /// Merges discovered/external JSON profiles into the catalog, evaluates
+  /// untested entries against the active engine's capabilities, and saves.
+  Future<CatalogMergeResult> updateCatalogFromJson(String rawJson) async {
+    const discovery = DeviceProfileDiscoveryEngine();
+    final merged = discovery.mergeFromJson(
+      rawJson: rawJson,
+      existing: _catalog,
     );
-    session.randomProfile = profile;
-    await session.engine.setUserAgent(profile.userAgent);
-    await session.engine.setUserAgentClientHints(profile.clientHints);
+    final caps = _sessions.isNotEmpty
+        ? activeEngine.capabilities
+        : BrowserEngineCapabilities.geckoAndroid;
+    final evaluated = [
+      for (final p in merged.profiles)
+        p.verificationStatus == ProfileVerificationStatus.untested
+            ? ProfileVerificationEvaluator.evaluateAgainstCapabilities(
+                profile: p,
+                capabilities: caps,
+              ).applyTo(p)
+            : p,
+    ];
+    _catalog = List.unmodifiable(evaluated);
+    await _deviceProfileRepository.saveCatalog(_catalog);
+    notifyListeners();
+    return CatalogMergeResult(
+      profiles: _catalog,
+      addedCount: merged.addedCount,
+      updatedCount: merged.updatedCount,
+      skippedCount: merged.skippedCount,
+    );
+  }
+
+  /// Re-evaluates the entire catalog against the active engine's capabilities
+  /// and persists the refreshed statuses.
+  Future<void> verifyCatalogAgainstActiveEngine() async {
+    if (_catalog.isEmpty) return;
+    final caps = _sessions.isNotEmpty
+        ? activeEngine.capabilities
+        : BrowserEngineCapabilities.geckoAndroid;
+    final updated = [
+      for (final profile in _catalog)
+        ProfileVerificationEvaluator.evaluateAgainstCapabilities(
+          profile: profile,
+          capabilities: caps,
+        ).applyTo(profile),
+    ];
+    _catalog = List.unmodifiable(updated);
+    await _deviceProfileRepository.saveCatalog(_catalog);
+    notifyListeners();
+  }
+
+  /// Applies externally collected verification results (e.g. from an on-device
+  /// local HTTP probe suite) to matching catalog profiles.
+  Future<void> applyVerificationResults(
+    Map<String, ProfileVerificationResult> results,
+  ) async {
+    if (results.isEmpty) return;
+    _catalog = List.unmodifiable([
+      for (final profile in _catalog)
+        results[profile.id]?.applyTo(profile) ?? profile,
+    ]);
+    await _deviceProfileRepository.saveCatalog(_catalog);
+    notifyListeners();
+  }
+
+  Future<void> resetCatalogToBundled() async {
+    _catalog = await _deviceProfileRepository.resetCatalogToBundled();
+    notifyListeners();
+  }
+
+  Future<void> clearProfileHistory() async {
+    _profileHistory = const [];
+    await _deviceProfileRepository.saveHistory(_profileHistory);
+    notifyListeners();
+  }
+
+  Future<void> _rotateProfileAndRecreateSession(
+    _TabSession session, {
+    required ProfileSelectionTrigger trigger,
+    required bool reloadCurrentUrl,
+  }) async {
+    final next = RandomDeviceProfile.nextVerified(
+      _catalog,
+      _random,
+      previous: session.activeProfile,
+      preferClientHints:
+          session.engine.capabilities.supportsClientHintsOverride,
+    );
+    if (next == null) {
+      await _recreateSessionForProfile(
+        session,
+        session.activeProfile,
+        reloadCurrentUrl: reloadCurrentUrl,
+      );
+      return;
+    }
+    await _recreateSessionForProfile(
+      session,
+      next,
+      reloadCurrentUrl: reloadCurrentUrl,
+    );
+    await _recordProfileHistory(
+      next,
+      trigger: trigger,
+      sessionNumber: session.sessionGeneration,
+    );
+  }
+
+  Future<void> _recreateSessionForProfile(
+    _TabSession session,
+    DeviceProfile? profile, {
+    required bool reloadCurrentUrl,
+  }) async {
+    session.activeProfile = profile;
+    session.sessionGeneration += 1;
+    session.redirectNotice = null;
+    if (_externalLinkRequest?.tabId == session.tab.id) {
+      _externalLinkRequest = null;
+    }
+
+    await session.engine.recreateSession(
+      javaScriptEnabled: _settings.javaScriptEnabled,
+      userAgent: profile?.userAgent,
+      clientHints: profile?.clientHints,
+      clearCache: true,
+      clearAllData: _settings.privacyMode.isEphemeral,
+    );
+
+    final targetUrl = session.tab.url;
+    if (reloadCurrentUrl && targetUrl != null) {
+      session.tab = session.tab.copyWith(
+        status: BrowserLoadStatus.loading,
+        progress: 5,
+        canGoBack: false,
+        canGoForward: false,
+        clearError: true,
+      );
+      notifyListeners();
+      await session.engine.loadUrl(targetUrl);
+    } else {
+      session.tab = session.tab.copyWith(canGoBack: false, canGoForward: false);
+      notifyListeners();
+    }
+  }
+
+  Future<void> _recordProfileHistory(
+    DeviceProfile profile, {
+    required ProfileSelectionTrigger trigger,
+    required int sessionNumber,
+  }) => _recordRawHistory(
+    profileId: profile.id,
+    profileName: profile.fullDeviceName,
+    browserLabel: '${profile.osLabel} · ${profile.browserLabel}',
+    status: profile.verificationStatus,
+    trigger: trigger,
+    sessionNumber: sessionNumber,
+  );
+
+  Future<void> _recordRawHistory({
+    required String profileId,
+    required String profileName,
+    required String browserLabel,
+    required ProfileVerificationStatus status,
+    required ProfileSelectionTrigger trigger,
+    required int sessionNumber,
+  }) async {
+    final entry = ProfileHistoryEntry(
+      profileId: profileId,
+      profileName: profileName,
+      browserLabel: browserLabel,
+      verificationStatus: status,
+      trigger: trigger,
+      appliedAt: DateTime.now(),
+      sessionNumber: sessionNumber,
+    );
+    _profileHistory = List.unmodifiable([entry, ..._profileHistory].take(100));
+    await _deviceProfileRepository.saveHistory(_profileHistory);
   }
 
   _TabSession _createSession({required bool switchToNew}) {
     _tabSequence += 1;
     final tabId = 'tab-$_tabSequence';
-    final randomProfile =
-        _randomDeviceProfile ? RandomDeviceProfile.next(_random) : null;
-    final profile = _randomDeviceProfile ? randomProfile : _activeDeviceProfile;
+    final initialProfile = supportsDeviceProfiles
+        ? (_randomDeviceProfile
+              ? RandomDeviceProfile.nextVerified(
+                  _catalog,
+                  _random,
+                  preferClientHints: BrowserEngineCapabilities
+                      .geckoAndroid
+                      .supportsClientHintsOverride,
+                )
+              : _activeDeviceProfile)
+        : null;
     final engine = _engineFactory.createEngine(
       tabId,
       javaScriptEnabled: _settings.javaScriptEnabled,
-      userAgent: profile?.userAgent,
-      clientHints: profile?.clientHints,
+      userAgent: initialProfile?.userAgent,
+      clientHints: initialProfile?.clientHints,
     );
     late final _TabSession session;
     final subscription = engine.events.listen(
@@ -481,7 +774,8 @@ final class BrowserViewModel extends ChangeNotifier {
       tab: BrowserTab(id: tabId),
       engine: engine,
       subscription: subscription,
-    )..randomProfile = randomProfile;
+      activeProfile: initialProfile,
+    );
     _sessions.add(session);
     if (switchToNew) {
       _activeIndex = _sessions.length - 1;
@@ -496,6 +790,7 @@ final class BrowserViewModel extends ChangeNotifier {
     );
     if (resolved == null) return;
 
+    session.redirectNotice = null;
     session.tab = session.tab.copyWith(
       url: resolved,
       title: resolved.host.isNotEmpty ? resolved.host : resolved.toString(),
@@ -504,17 +799,26 @@ final class BrowserViewModel extends ChangeNotifier {
       clearError: true,
     );
     notifyListeners();
-    await _rotateRandomProfile(session);
-    notifyListeners();
+
+    if (supportsDeviceProfiles && _randomDeviceProfile) {
+      await _rotateProfileAndRecreateSession(
+        session,
+        trigger: ProfileSelectionTrigger.random,
+        reloadCurrentUrl: false,
+      );
+    }
+
     await session.engine.loadUrl(resolved);
   }
 
   void _handleEngineEvent(_TabSession session, BrowserNavigationEvent event) {
     switch (event) {
       case PageStartedEvent(:final url):
-        // A new page replaces whatever the previous one asked for.
         if (_externalLinkRequest?.tabId == session.tab.id) {
           _externalLinkRequest = null;
+        }
+        if (!ServerRedirectNotice.isStoreLink(url)) {
+          session.redirectNotice = null;
         }
         session.tab = session.tab.copyWith(
           url: url,
@@ -530,8 +834,9 @@ final class BrowserViewModel extends ChangeNotifier {
               : BrowserLoadStatus.loading,
         );
       case PageFinishedEvent(:final url, :final title):
-        final resolvedTitle =
-            (title != null && title.trim().isNotEmpty) ? title.trim() : url.host;
+        final resolvedTitle = (title != null && title.trim().isNotEmpty)
+            ? title.trim()
+            : url.host;
         session.tab = session.tab.copyWith(
           url: url,
           title: resolvedTitle,
@@ -557,14 +862,20 @@ final class BrowserViewModel extends ChangeNotifier {
           tabId: session.tab.id,
           url: url,
         );
-        // The engine cancelled that navigation: nothing is loading anymore
-        // and the page that was on screen is still the current one.
         session.tab = session.tab.copyWith(
           url: pageUrl,
           status: session.tab.status.isBusy
               ? BrowserLoadStatus.loaded
               : session.tab.status,
           progress: session.tab.status.isBusy ? 100 : session.tab.progress,
+        );
+      case UrlChangedEvent(:final url):
+        session.tab = session.tab.copyWith(url: url);
+      case ServerRedirectEvent(:final from, :final to):
+        if (!ServerRedirectNotice.appliesTo(from: from, to: to)) return;
+        session.redirectNotice = ServerRedirectNotice(
+          originalUrl: from,
+          targetUrl: to,
         );
       case NavigationHistoryStateEvent(:final canGoBack, :final canGoForward):
         session.tab = session.tab.copyWith(

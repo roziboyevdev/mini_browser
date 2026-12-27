@@ -1,17 +1,44 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:mini_browser/domain/enums/device_profile_enums.dart';
 import 'package:mini_browser/domain/models/device_profile.dart';
-import 'package:mini_browser/domain/services/user_agent_generator.dart';
 import 'package:mini_browser/ui/core/theme/browser_theme.dart';
+import 'package:mini_browser/ui/core/shapes/material_shape.dart';
+import 'package:mini_browser/ui/core/widgets/expressive_button_group.dart';
+import 'package:mini_browser/ui/core/widgets/expressive_dialog.dart';
+import 'package:mini_browser/ui/core/widgets/expressive_menu.dart';
+import 'package:mini_browser/ui/core/widgets/expressive_page.dart';
+import 'package:mini_browser/ui/core/widgets/glass_button.dart';
+import 'package:mini_browser/ui/core/widgets/hero_shape.dart';
 import 'package:mini_browser/ui/core/widgets/settings_group.dart';
 import 'package:mini_browser/ui/features/browser/view_models/browser_view_model.dart';
 
-/// Settings → Device Profile: composes an Android Chrome `User-Agent` from a
-/// device model, Android version, and Chrome version (or a custom string),
-/// previews it, and applies or saves it through [BrowserViewModel].
+enum _ProfileFilter {
+  all('Hammasi'),
+  verified('Verified'),
+  unsupported('Unsupported'),
+  incompatible('Incompatible');
+
+  const _ProfileFilter(this.label);
+  final String label;
+
+  bool matches(DeviceProfile profile) => switch (this) {
+    _ProfileFilter.all => true,
+    _ProfileFilter.verified =>
+      profile.verificationStatus == ProfileVerificationStatus.verified,
+    _ProfileFilter.unsupported =>
+      profile.verificationStatus == ProfileVerificationStatus.unsupported,
+    _ProfileFilter.incompatible =>
+      profile.verificationStatus == ProfileVerificationStatus.incompatible,
+  };
+}
+
+/// Settings → Qurilma profili: loads discovered profiles from the JSON
+/// catalog, filters by verification status, previews full hardware/browser
+/// metadata, applies/resets profiles, rotates verified profiles on refresh,
+/// and tracks session/profile history.
 class DeviceProfileScreen extends StatefulWidget {
   const DeviceProfileScreen({super.key, required this.viewModel});
 
@@ -22,15 +49,8 @@ class DeviceProfileScreen extends StatefulWidget {
 }
 
 class _DeviceProfileScreenState extends State<DeviceProfileScreen> {
-  final TextEditingController _chromeController = TextEditingController();
-  final TextEditingController _customController = TextEditingController();
-  final TextEditingController _nameController = TextEditingController();
-
-  late AndroidDevice _device;
-  late AndroidOsVersion _androidVersion;
-  int _presetChromeMajor = ChromeMilestones.presets.last;
-  bool _manualChrome = false;
-  bool _useCustom = false;
+  final TextEditingController _searchController = TextEditingController();
+  _ProfileFilter _filter = _ProfileFilter.all;
   bool _busy = false;
   String? _effectiveUserAgent;
 
@@ -39,73 +59,19 @@ class _DeviceProfileScreenState extends State<DeviceProfileScreen> {
   @override
   void initState() {
     super.initState();
-    _loadIntoForm(
-      _viewModel.activeDeviceProfile ?? DeviceProfile.initialDraft,
-    );
     unawaited(_refreshEffectiveUserAgent());
   }
 
   @override
   void dispose() {
-    _chromeController.dispose();
-    _customController.dispose();
-    _nameController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
-  void _loadIntoForm(DeviceProfile profile) {
-    _device = profile.device;
-    _androidVersion = profile.androidVersion;
-    _manualChrome = !ChromeMilestones.presets.contains(profile.chromeMajor);
-    if (_manualChrome) {
-      _chromeController.text = '${profile.chromeMajor}';
-    } else {
-      _presetChromeMajor = profile.chromeMajor;
-      _chromeController.clear();
-    }
-    _useCustom = profile.hasCustomUserAgent;
-    _customController.text = profile.customUserAgent ?? '';
-    _nameController.text = profile.name;
-  }
-
-  /// Selected Chrome major, or `null` while the manual field is not valid.
-  int? get _chromeMajor => _manualChrome
-      ? ChromeMilestones.parseMajor(_chromeController.text)
-      : _presetChromeMajor;
-
-  String? get _chromeError {
-    if (!_manualChrome || _chromeController.text.trim().isEmpty) return null;
-    if (_chromeMajor != null) return null;
-    return '${ChromeMilestones.minMajor}–${ChromeMilestones.maxMajor} '
-        'oralig‘idagi asosiy versiyani kiriting (masalan, 131)';
-  }
-
-  String? get _customError {
-    if (!_useCustom || _customController.text.trim().isEmpty) return null;
-    return AndroidChromeUserAgent.validateCustom(_customController.text);
-  }
-
-  /// UA that would be applied on save, or `null` while the form is invalid.
-  String? get _previewUserAgent {
-    if (_useCustom) {
-      final custom = _customController.text;
-      return AndroidChromeUserAgent.validateCustom(custom) == null
-          ? AndroidChromeUserAgent.normalizeCustom(custom)
-          : null;
-    }
-    final chromeMajor = _chromeMajor;
-    if (chromeMajor == null) return null;
-    return AndroidChromeUserAgent.build(
-      modelCode: _device.modelCode,
-      androidRelease: _androidVersion.release,
-      chromeMajor: chromeMajor,
-    );
-  }
-
   Future<void> _refreshEffectiveUserAgent() async {
-    final userAgent = await _viewModel.readEffectiveUserAgent();
+    final ua = await _viewModel.readEffectiveUserAgent();
     if (!mounted) return;
-    setState(() => _effectiveUserAgent = userAgent);
+    setState(() => _effectiveUserAgent = ua);
   }
 
   Future<void> _runAction(
@@ -125,414 +91,423 @@ class _DeviceProfileScreenState extends State<DeviceProfileScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _saveProfile() async {
-    final userAgent = _previewUserAgent;
-    if (userAgent == null) return;
-
-    final draft = DeviceProfile(
-      id: '',
-      name: _nameController.text.trim(),
-      device: _device,
-      androidVersion: _androidVersion,
-      chromeMajor: _chromeMajor ?? _presetChromeMajor,
-      customUserAgent: _useCustom ? userAgent : null,
-    );
-    // Saving the same profile twice updates the entry instead of duplicating.
-    final duplicate = _viewModel.savedDeviceProfiles.where(
-      (saved) =>
-          saved.userAgent == draft.userAgent &&
-          saved.displayName == draft.displayName,
-    );
-    final profile = draft.copyWith(
-      id: duplicate.isNotEmpty
-          ? duplicate.first.id
-          : 'dp-${DateTime.now().microsecondsSinceEpoch}',
-    );
-
-    await _runAction(
-      () => _viewModel.applyDeviceProfile(profile, saveToLibrary: true),
-      'Profil saqlandi va qo‘llandi',
-    );
+  List<DeviceProfile> _filteredProfiles(List<DeviceProfile> catalog) {
+    final query = _searchController.text.trim().toLowerCase();
+    return catalog
+        .where((profile) {
+          if (!_filter.matches(profile)) return false;
+          if (query.isEmpty) return true;
+          return profile.fullDeviceName.toLowerCase().contains(query) ||
+              profile.deviceModel.toLowerCase().contains(query) ||
+              profile.osLabel.toLowerCase().contains(query) ||
+              profile.browserLabel.toLowerCase().contains(query);
+        })
+        .toList(growable: false);
   }
 
-  Future<void> _resetToDefault() async {
-    setState(() => _loadIntoForm(DeviceProfile.initialDraft));
-    await _runAction(
-      _viewModel.resetDeviceProfile,
-      'Standart User-Agent tiklandi',
-    );
-  }
-
-  Future<void> _applySavedProfile(DeviceProfile profile) async {
-    setState(() => _loadIntoForm(profile));
-    await _runAction(
-      () => _viewModel.applyDeviceProfile(profile),
-      '“${profile.displayName}” profili qo‘llandi',
-    );
-  }
-
-  Future<void> _setRandomMode(bool enabled) async {
-    await _runAction(
-      () => _viewModel.setRandomDeviceProfile(enabled),
-      enabled
-          ? 'Tasodifiy profil yoqildi'
-          : 'Tasodifiy profil o‘chirildi',
-    );
-  }
-
-  Future<void> _copyPreview(String userAgent) async {
-    await Clipboard.setData(ClipboardData(text: userAgent));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(content: Text('User-Agent nusxalandi')),
-      );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final background = BrowserTheme.groupedBackground(
-      Theme.of(context).colorScheme,
-    );
-    return Scaffold(
-      backgroundColor: background,
-      appBar: AppBar(
-        backgroundColor: background,
-        title: const Text('Qurilma profili'),
-      ),
-      body: SafeArea(
-        child: ListenableBuilder(
-          listenable: _viewModel,
-          builder: (context, _) {
-            if (!_viewModel.supportsDeviceProfiles) {
-              return const _UnsupportedPlatformNotice();
-            }
-            return _buildForm(context);
-          },
+  Future<void> _showImportCatalogDialog() async {
+    final controller = TextEditingController();
+    final rawJson = await showExpressiveDialog<String>(
+      context: context,
+      builder: (context) => ExpressiveDialog(
+        icon: Icons.data_object_rounded,
+        shape: MaterialShape.cookie12,
+        title: 'Katalog JSON yangilash',
+        message:
+            'Yangi topilgan profillar JSON ro‘yxatini kiriting '
+            '(yoki { "profiles": [...] } formatida):',
+        content: TextField(
+          key: const ValueKey<String>('catalog_import_input'),
+          controller: controller,
+          minLines: 4,
+          maxLines: 8,
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+          decoration: const InputDecoration(hintText: '{"profiles": [...]}'),
         ),
+        confirmKey: const ValueKey<String>('catalog_import_confirm_btn'),
+        confirmLabel: 'Qo‘shish',
+        onConfirm: () => Navigator.of(context).pop(controller.text),
       ),
     );
+    controller.dispose();
+    if (rawJson == null || rawJson.trim().isEmpty || !mounted) return;
+
+    try {
+      final result = await _viewModel.updateCatalogFromJson(rawJson);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Katalog yangilandi: +${result.addedCount} yangi, '
+              '${result.updatedCount} yangilangan, '
+              '${result.skippedCount} o‘tkazib yuborilgan',
+            ),
+          ),
+        );
+    } on FormatException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('JSON xatosi: ${error.message}')),
+        );
+    }
   }
 
-  Widget _buildForm(BuildContext context) {
-    final theme = Theme.of(context);
-    final previewUserAgent = _previewUserAgent;
-    final activeProfile = _viewModel.activeDeviceProfile;
-    final savedProfiles = _viewModel.savedDeviceProfiles;
-    final randomMode = _viewModel.randomDeviceProfileEnabled;
+  void _showProfilePreview(DeviceProfile profile) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      sheetAnimationStyle: const AnimationStyle(
+        curve: Curves.easeOutQuint,
+        duration: Duration(milliseconds: 520),
+        reverseDuration: Duration(milliseconds: 220),
+      ),
+      builder: (context) => _ProfilePreviewSheet(
+        profile: profile,
+        onApply: () {
+          Navigator.of(context).pop();
+          unawaited(
+            _runAction(
+              () => _viewModel.applyDeviceProfile(profile),
+              '“${profile.fullDeviceName}” profili qo‘llandi',
+            ),
+          );
+        },
+        onCopyUa: () async {
+          await Clipboard.setData(ClipboardData(text: profile.userAgent));
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(content: Text('User-Agent nusxalandi')),
+            );
+        },
+      ),
+    );
+  }
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      children: [
-        _ActiveProfileCard(
-          activeProfile: activeProfile,
-          effectiveUserAgent: _effectiveUserAgent,
-          isRandom: randomMode,
-        ),
-        const SizedBox(height: 12),
-        SettingsGroup(
-          children: [
-            SwitchListTile(
-              key: const ValueKey<String>('random_profile_switch'),
-              secondary: const Icon(Icons.shuffle),
-              title: const Text('Tasodifiy profil'),
-              subtitle: const Text(
-                'Saytga har kirganda yangi tasodifiy qurilma tanlanadi',
-              ),
-              value: randomMode,
-              onChanged:
-                  _busy ? null : (value) => unawaited(_setRandomMode(value)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 20),
-        IgnorePointer(
-          ignoring: _useCustom,
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 150),
-            opacity: _useCustom ? 0.4 : 1,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const _SectionTitle('Qurilma modeli'),
-                DropdownMenu<AndroidDevice>(
-                  key: const ValueKey<String>('device_model_menu'),
-                  initialSelection: _device,
-                  expandedInsets: EdgeInsets.zero,
-                  leadingIcon: const Icon(Icons.smartphone),
-                  dropdownMenuEntries: [
-                    for (final device in AndroidDevice.values)
-                      DropdownMenuEntry<AndroidDevice>(
-                        value: device,
-                        label: device.displayName,
-                        trailingIcon: Text(
-                          device.modelCode,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                  ],
-                  onSelected: (device) {
-                    if (device != null) setState(() => _device = device);
-                  },
-                ),
-                const SizedBox(height: 20),
-                const _SectionTitle('Android versiyasi'),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final version in AndroidOsVersion.values)
-                      ChoiceChip(
-                        key: ValueKey<String>('android_${version.release}'),
-                        label: Text(version.label),
-                        selected: _androidVersion == version,
-                        onSelected: (_) =>
-                            setState(() => _androidVersion = version),
-                      ),
-                  ],
-                ),
-                if (_androidVersion.release < _device.launchAndroid) ...[
-                  const SizedBox(height: 8),
-                  _HintText(
-                    '${_device.displayName} Android '
-                    '${_device.launchAndroid} bilan chiqarilgan — tanlangan '
-                    'versiya real qurilmada uchramaydi.',
-                    color: theme.colorScheme.error,
-                  ),
-                ],
-                const SizedBox(height: 20),
-                const _SectionTitle('Chrome versiyasi'),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final major in ChromeMilestones.presets)
-                      ChoiceChip(
-                        key: ValueKey<String>('chrome_$major'),
-                        label: Text('Chrome $major'),
-                        selected: !_manualChrome && _presetChromeMajor == major,
-                        onSelected: (_) => setState(() {
-                          _manualChrome = false;
-                          _presetChromeMajor = major;
-                        }),
-                      ),
-                    ChoiceChip(
-                      key: const ValueKey<String>('chrome_manual'),
-                      label: const Text('Boshqa…'),
-                      selected: _manualChrome,
-                      onSelected: (_) => setState(() => _manualChrome = true),
-                    ),
-                  ],
-                ),
-                if (_manualChrome) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const ValueKey<String>('chrome_manual_input'),
-                    controller: _chromeController,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                      LengthLimitingTextInputFormatter(9),
-                    ],
-                    decoration: InputDecoration(
-                      labelText: 'Chrome asosiy versiyasi',
-                      hintText: '131',
-                      helperText: 'Faqat haqiqatda chiqarilgan versiyani '
-                          'kiriting — ilova uni tekshirmaydi',
-                      helperMaxLines: 2,
-                      errorText: _chromeError,
-                      errorMaxLines: 2,
-                    ),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 20),
-        const _SectionTitle('User-Agent ko‘rinishi'),
-        _UserAgentPreview(
-          userAgent: previewUserAgent,
-          isCustom: _useCustom,
-          onCopy: previewUserAgent == null
-              ? null
-              : () => unawaited(_copyPreview(previewUserAgent)),
-        ),
-        const SizedBox(height: 12),
-        SettingsGroup(
-          children: [
-            SwitchListTile(
-              key: const ValueKey<String>('custom_ua_switch'),
-              title: const Text('Maxsus User-Agent'),
-              subtitle: const Text(
-                'Generatsiya o‘rniga qo‘lda kiritilgan satr',
-              ),
-              value: _useCustom,
-              onChanged: (value) => setState(() => _useCustom = value),
-            ),
-          ],
-        ),
-        if (_useCustom) ...[
-          const SizedBox(height: 16),
-          TextField(
-            key: const ValueKey<String>('custom_ua_input'),
-            controller: _customController,
-            minLines: 2,
-            maxLines: 4,
-            maxLength: AndroidChromeUserAgent.maxCustomLength,
-            keyboardType: TextInputType.visiblePassword,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: InputDecoration(
-              labelText: 'User-Agent satri',
-              hintText: 'Mozilla/5.0 (Linux; Android 15; SM-S928B) …',
-              errorText: _customError,
-              errorMaxLines: 2,
-            ),
-            onChanged: (_) => setState(() {}),
+  Future<void> _openCatalogMenu(BuildContext button) async {
+    final action = await showExpressiveMenu<Future<void> Function()>(
+      anchor: button,
+      groups: [
+        [
+          ExpressiveMenuItem(
+            value: _showImportCatalogDialog,
+            icon: Icons.data_object_rounded,
+            label: 'JSON katalogini yangilash',
           ),
         ],
-        const SizedBox(height: 12),
-        TextField(
-          key: const ValueKey<String>('profile_name_input'),
-          controller: _nameController,
-          maxLength: 40,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(
-            labelText: 'Profil nomi (ixtiyoriy)',
-            counterText: '',
-          ),
-        ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          key: const ValueKey<String>('save_profile_btn'),
-          onPressed: _busy || previewUserAgent == null
-              ? null
-              : () => unawaited(_saveProfile()),
-          icon: const Icon(Icons.save_outlined),
-          label: const Text('Profilni saqlash'),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
-          key: const ValueKey<String>('reset_profile_btn'),
-          onPressed: _busy || (activeProfile == null && !randomMode)
-              ? null
-              : () => unawaited(_resetToDefault()),
-          icon: const Icon(Icons.restart_alt),
-          label: const Text('Standartga qaytarish'),
-        ),
-        if (savedProfiles.isNotEmpty) ...[
-          const SizedBox(height: 28),
-          const _SectionTitle('Saqlangan profillar'),
-          SettingsGroup(
-            children: [
-              for (final profile in savedProfiles)
-                ListTile(
-                  key: ValueKey<String>('saved_profile_${profile.id}'),
-                  leading: Icon(
-                    !randomMode && profile == activeProfile
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_unchecked,
-                    color: !randomMode && profile == activeProfile
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.outline,
-                  ),
-                  title: Text(
-                    profile.displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    profile.userAgent,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: IconButton(
-                    tooltip: 'Profilni o‘chirish',
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => unawaited(
-                      _viewModel.deleteSavedDeviceProfile(profile.id),
-                    ),
-                  ),
-                  onTap: _busy
-                      ? null
-                      : () => unawaited(_applySavedProfile(profile)),
-                ),
-            ],
+        [
+          ExpressiveMenuItem(
+            value: () => _runAction(
+              _viewModel.resetCatalogToBundled,
+              'Standart JSON katalog tiklandi',
+            ),
+            icon: Icons.settings_backup_restore_rounded,
+            label: 'Asl JSON katalogni tiklash',
           ),
         ],
-        const SizedBox(height: 24),
-        _HintText(
-          'Profil User-Agent sarlavhasi va navigator.userAgent qiymatini, '
-          'generatsiya qilingan profillarda esa Client Hints’ni ham '
-          '(Sec-CH-UA*, navigator.userAgentData) o‘zgartiradi; maxsus '
-          'User-Agent’da Client Hints WebView’nikicha qoladi. '
-          'X-Requested-With sarlavhasi, ekran o‘lchami, navigator.platform, '
-          'WebGL va boshqa brauzer API’lari haqiqiy qurilma hamda Android '
-          'System WebView’ni ko‘rsatishda davom etadi — bu qurilma '
-          'emulyatsiyasi emas. Ochiq sahifalar yangi profil bilan qayta '
-          'yuklanadi.\n\n'
-          'Tasodifiy rejimda profil har bir kirishda almashadi: manzil '
-          'satri, xatcho‘p, tarix yoki qayta yuklash orqali. Sahifa ichidagi '
-          'havolalar o‘sha tashrif profilida ochiladi. Profilni saqlash yoki '
-          'standartga qaytarish tasodifiy rejimni o‘chiradi. Cookie’lar va '
-          'IP manzil o‘zgarmaydi.',
-          color: theme.colorScheme.onSurfaceVariant,
-        ),
       ],
     );
+    if (mounted) await action?.call();
   }
-}
-
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle(this.title);
-
-  final String title;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(
-        title,
-        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+    return ListenableBuilder(
+      listenable: _viewModel,
+      builder: (context, _) => ExpressivePage(
+        title: 'Qurilma profili',
+        actions: [
+          GlassButton(
+            key: const ValueKey<String>('verify_catalog_btn'),
+            tooltip: 'Katalogni tekshirish',
+            icon: CupertinoIcons.checkmark_shield,
+            onPressed: _busy
+                ? null
+                : () => unawaited(
+                    _runAction(
+                      _viewModel.verifyCatalogAgainstActiveEngine,
+                      'Katalog dvigatelga nisbatan tekshirildi',
+                    ),
+                  ),
+          ),
+          Builder(
+            builder: (context) => GlassButton(
+              key: const ValueKey<String>('catalog_menu_btn'),
+              tooltip: 'Katalog menyusi',
+              icon: CupertinoIcons.ellipsis,
+              onPressed: () => unawaited(_openCatalogMenu(context)),
             ),
+          ),
+        ],
+        slivers: _viewModel.supportsDeviceProfiles
+            ? _buildContent(context)
+            : const [
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: EmptyState(
+                    icon: Icons.phonelink_off_rounded,
+                    title: 'Profillar mavjud emas',
+                    message:
+                        'Bu platformada dinamik qurilma profillari '
+                        'qo‘llanmaydi.',
+                  ),
+                ),
+              ],
       ),
     );
   }
-}
 
-class _HintText extends StatelessWidget {
-  const _HintText(this.text, {required this.color});
+  List<Widget> _buildContent(BuildContext context) {
+    final theme = Theme.of(context);
+    final catalog = _viewModel.deviceCatalog;
+    final randomPoolCount = _viewModel.verifiedRandomPool.length;
+    final filtered = _filteredProfiles(catalog);
+    final activeProfile = _viewModel.activeDeviceProfile;
+    final randomMode = _viewModel.randomDeviceProfileEnabled;
+    final history = _viewModel.profileHistory;
 
-  final String text;
-  final Color color;
+    const padding = EdgeInsets.symmetric(horizontal: 16);
+    return [
+      SliverPadding(
+        padding: padding,
+        sliver: SliverList.list(
+          children: [
+            _ActiveProfileCard(
+              activeProfile: activeProfile,
+              effectiveUserAgent: _effectiveUserAgent,
+              isRandom: randomMode,
+              sessionGeneration: _viewModel.activeSessionGeneration,
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              key: const ValueKey<String>('new_session_btn'),
+              style: const ButtonStyle(
+                minimumSize: WidgetStatePropertyAll(Size.fromHeight(60)),
+              ),
+              onPressed: _busy
+                  ? null
+                  : () => unawaited(
+                      _runAction(
+                        () =>
+                            _viewModel.startNewTestSession(rotateProfile: true),
+                        'Yangi test sessiyasi yaratildi',
+                      ),
+                    ),
+              icon: const Icon(Icons.autorenew_rounded),
+              label: const Text('Yangi test sessiyasi'),
+            ),
+            const SizedBox(height: 8),
+            ExpressiveButtonGroup(
+              children: [
+                _SecondaryAction(
+                  key: const ValueKey<String>('default_profile_btn'),
+                  icon: Icons.star_rounded,
+                  label: 'Standart profil',
+                  onPressed: _busy || _viewModel.defaultCatalogProfile == null
+                      ? null
+                      : () => unawaited(
+                          _runAction(
+                            _viewModel.applyDefaultDeviceProfile,
+                            'Standart katalog profili qo‘llandi',
+                          ),
+                        ),
+                ),
+                _SecondaryAction(
+                  key: const ValueKey<String>('reset_profile_btn'),
+                  icon: Icons.restart_alt_rounded,
+                  label: 'Tiklash',
+                  onPressed: _busy || (activeProfile == null && !randomMode)
+                      ? null
+                      : () => unawaited(
+                          _runAction(
+                            _viewModel.resetDeviceProfile,
+                            'Native standart holat tiklandi',
+                          ),
+                        ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            SettingsGroup(
+              children: [
+                SwitchListTile(
+                  key: const ValueKey<String>('random_profile_switch'),
+                  secondary: const SettingsIcon(Icons.shuffle_rounded),
+                  title: const Text('Refresh’da tasodifiy profil'),
+                  subtitle: Text(
+                    'Verified Chrome ($randomPoolCount ta) profillar orasidan '
+                    'tanlaydi va har refresh’da barcha cookie’larni o‘chirib yangi sessiya ochadi',
+                  ),
+                  value: randomMode,
+                  onChanged: _busy
+                      ? null
+                      : (value) => unawaited(
+                          _runAction(
+                            () => _viewModel.setRandomDeviceProfile(value),
+                            value
+                                ? 'Tasodifiy rejim yoqildi'
+                                : 'Tasodifiy rejim o‘chirildi',
+                          ),
+                        ),
+                ),
+              ],
+            ),
+            SettingsSectionHeader(
+              'Dinamik katalog (${catalog.length} ta profil)',
+            ),
+            TextField(
+              key: const ValueKey<String>('profile_search_input'),
+              controller: _searchController,
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.search_rounded),
+                hintText: 'Model, OS yoki brauzer bo‘yicha qidirish…',
+                suffixIcon: _searchController.text.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () =>
+                            setState(() => _searchController.clear()),
+                      ),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final filter in _ProfileFilter.values) ...[
+                    FilterChip(
+                      key: ValueKey<String>('filter_${filter.name}'),
+                      label: Text(
+                        '${filter.label} '
+                        '(${catalog.where(filter.matches).length})',
+                      ),
+                      selected: _filter == filter,
+                      onSelected: (_) => setState(() => _filter = filter),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      ),
+      if (filtered.isEmpty)
+        const SliverToBoxAdapter(
+          child: EmptyState(
+            icon: Icons.search_off_rounded,
+            shape: MaterialShape.pentagon,
+            title: 'Hech narsa topilmadi',
+            message: 'Tanlangan filtr bo‘yicha profillar topilmadi',
+          ),
+        )
+      else
+        SliverPadding(
+          padding: padding,
+          sliver: SliverList.builder(
+            itemCount: filtered.length,
+            itemBuilder: (context, index) {
+              final profile = filtered[index];
+              return SegmentedRow(
+                key: ValueKey<String>('catalog_row_${profile.id}'),
+                index: index,
+                count: filtered.length,
+                selected: activeProfile?.id == profile.id,
+                child: _CatalogProfileTile(
+                  profile: profile,
+                  isSelected: activeProfile?.id == profile.id,
+                  busy: _busy,
+                  onTap: () => unawaited(
+                    _runAction(
+                      () => _viewModel.applyDeviceProfile(profile),
+                      '“${profile.fullDeviceName}” profili qo‘llandi',
+                    ),
+                  ),
+                  onPreview: () => _showProfilePreview(profile),
+                ),
+              );
+            },
+          ),
+        ),
+      if (history.isNotEmpty)
+        SliverPadding(
+          padding: padding,
+          sliver: SliverList.list(
+            children: [
+              SettingsSectionHeader(
+                'Profil tarixi (${history.length})',
+                trailing: TextButton(
+                  key: const ValueKey<String>('clear_profile_history_btn'),
+                  onPressed: _busy
+                      ? null
+                      : () => unawaited(
+                          _runAction(
+                            _viewModel.clearProfileHistory,
+                            'Profil tarixi tozalandi',
+                          ),
+                        ),
+                  child: const Text('Tozalash'),
+                ),
+              ),
+              SettingsGroup(
+                children: [
+                  for (final entry in history.take(15))
+                    ListTile(
+                      leading: _StatusDot(status: entry.verificationStatus),
+                      title: Text(
+                        entry.profileName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${entry.browserLabel} · ${entry.trigger.label} '
+                        '(Sessiya #${entry.sessionNumber})',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Text(
+                        _formatTime(entry.appliedAt.toLocal()),
+                        style: theme.textTheme.labelSmall,
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+    ];
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      text,
-      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: color),
-    );
+  static String _formatTime(DateTime dt) {
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    final s = dt.second.toString().padLeft(2, '0');
+    return '$h:$m:$s';
   }
 }
 
-/// Shows which profile is applied and the UA read back from the live engine.
 class _ActiveProfileCard extends StatelessWidget {
   const _ActiveProfileCard({
     required this.activeProfile,
     required this.effectiveUserAgent,
     required this.isRandom,
+    required this.sessionGeneration,
   });
 
   final DeviceProfile? activeProfile;
   final String? effectiveUserAgent;
   final bool isRandom;
+  final int sessionGeneration;
 
   @override
   Widget build(BuildContext context) {
@@ -540,35 +515,58 @@ class _ActiveProfileCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: scheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(BrowserTheme.cardRadius),
+        color: scheme.primaryContainer,
+        borderRadius: BorderRadius.circular(BrowserTheme.dialogRadius),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              isRandom ? 'Faol profil · tasodifiy' : 'Faol profil',
-              key: const ValueKey<String>('active_profile_label'),
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: scheme.onSecondaryContainer,
-              ),
+            HeroShape(
+              icon: isRandom ? Icons.shuffle_rounded : Icons.smartphone_rounded,
+              shape: MaterialShape.cookie9,
+              backgroundColor: scheme.primary,
+              foregroundColor: scheme.onPrimary,
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  isRandom ? 'Faol profil · tasodifiy' : 'Faol profil',
+                  key: const ValueKey<String>('active_profile_label'),
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onPrimaryContainer,
+                  ),
+                ),
+                Text(
+                  'Sessiya #$sessionGeneration',
+                  key: const ValueKey<String>('active_session_generation'),
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onPrimaryContainer,
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 4),
             Text(
-              activeProfile?.displayName ?? 'Standart (WebView User-Agent)',
+              activeProfile?.summary ?? 'Standart (Native GeckoView)',
               key: const ValueKey<String>('active_profile_name'),
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: scheme.onSecondaryContainer,
+              style: theme.textTheme.headlineSmall?.copyWith(
+                color: scheme.onPrimaryContainer,
               ),
             ),
+            if (activeProfile != null) ...[
+              const SizedBox(height: 6),
+              _VerificationBadge(status: activeProfile!.verificationStatus),
+            ],
             if (effectiveUserAgent != null) ...[
               const SizedBox(height: 10),
               Text(
-                'WebView hozir yuborayotgan User-Agent',
+                'Dvigatel yuborayotgan User-Agent',
                 style: theme.textTheme.labelSmall?.copyWith(
-                  color: scheme.onSecondaryContainer,
+                  color: scheme.onPrimaryContainer,
                 ),
               ),
               const SizedBox(height: 2),
@@ -577,7 +575,7 @@ class _ActiveProfileCard extends StatelessWidget {
                 key: const ValueKey<String>('effective_ua_text'),
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontFamily: 'monospace',
-                  color: scheme.onSecondaryContainer,
+                  color: scheme.onPrimaryContainer,
                 ),
               ),
             ],
@@ -588,52 +586,133 @@ class _ActiveProfileCard extends StatelessWidget {
   }
 }
 
-class _UserAgentPreview extends StatelessWidget {
-  const _UserAgentPreview({
-    required this.userAgent,
-    required this.isCustom,
-    required this.onCopy,
+class _SecondaryAction extends StatelessWidget {
+  const _SecondaryAction({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
   });
 
-  final String? userAgent;
-  final bool isCustom;
-  final VoidCallback? onCopy;
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final placeholder = isCustom
-        ? 'Maxsus User-Agent satrini kiriting'
-        : 'Chrome versiyasini to‘g‘ri kiriting';
+    return FilledButton.tonalIcon(
+      style: const ButtonStyle(
+        minimumSize: WidgetStatePropertyAll(Size.fromHeight(56)),
+        padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
+      ),
+      onPressed: onPressed,
+      icon: Icon(icon),
+      label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+    );
+  }
+}
+
+class _CatalogProfileTile extends StatelessWidget {
+  const _CatalogProfileTile({
+    required this.profile,
+    required this.isSelected,
+    required this.busy,
+    required this.onTap,
+    required this.onPreview,
+  });
+
+  final DeviceProfile profile;
+  final bool isSelected;
+  final bool busy;
+  final VoidCallback onTap;
+  final VoidCallback onPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ListTile(
+      key: ValueKey<String>('catalog_profile_${profile.id}'),
+      leading: Icon(
+        isSelected
+            ? Icons.check_circle_rounded
+            : Icons.radio_button_unchecked_rounded,
+        color: isSelected ? scheme.primary : scheme.outline,
+      ),
+      title: Text(
+        '${profile.fullDeviceName} (${profile.deviceModel})',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${profile.osLabel} · ${profile.browserLabel}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 4),
+          _VerificationBadge(status: profile.verificationStatus),
+        ],
+      ),
+      trailing: IconButton(
+        key: ValueKey<String>('preview_profile_${profile.id}'),
+        tooltip: 'Tafsilotlar',
+        icon: const Icon(Icons.info_outline_rounded),
+        onPressed: onPreview,
+      ),
+      onTap: busy ? null : onTap,
+    );
+  }
+}
+
+class _VerificationBadge extends StatelessWidget {
+  const _VerificationBadge({required this.status});
+
+  final ProfileVerificationStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final (bg, fg, icon) = switch (status) {
+      ProfileVerificationStatus.verified => (
+        scheme.primaryContainer,
+        scheme.onPrimaryContainer,
+        Icons.verified_rounded,
+      ),
+      ProfileVerificationStatus.unsupported => (
+        scheme.tertiaryContainer,
+        scheme.onTertiaryContainer,
+        Icons.warning_amber_rounded,
+      ),
+      ProfileVerificationStatus.incompatible => (
+        scheme.errorContainer,
+        scheme.onErrorContainer,
+        Icons.block_rounded,
+      ),
+      ProfileVerificationStatus.untested => (
+        scheme.surfaceContainerHighest,
+        scheme.onSurfaceVariant,
+        Icons.help_outline_rounded,
+      ),
+    };
+
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: BrowserTheme.groupedCard(scheme),
-        borderRadius: BorderRadius.circular(16),
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 6, 4, 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: SelectableText(
-                  userAgent ?? placeholder,
-                  key: const ValueKey<String>('ua_preview_text'),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontFamily: 'monospace',
-                    color: userAgent == null
-                        ? scheme.onSurfaceVariant
-                        : scheme.onSurface,
-                  ),
-                ),
-              ),
-            ),
-            IconButton(
-              tooltip: 'Nusxalash',
-              icon: const Icon(Icons.content_copy, size: 20),
-              onPressed: onCopy,
+            Icon(icon, size: 14, color: fg),
+            const SizedBox(width: 4),
+            Text(
+              status.badgeLabel,
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(color: fg, fontWeight: FontWeight.w600),
             ),
           ],
         ),
@@ -642,18 +721,178 @@ class _UserAgentPreview extends StatelessWidget {
   }
 }
 
-class _UnsupportedPlatformNotice extends StatelessWidget {
-  const _UnsupportedPlatformNotice();
+class _StatusDot extends StatelessWidget {
+  const _StatusDot({required this.status});
+
+  final ProfileVerificationStatus status;
 
   @override
   Widget build(BuildContext context) {
-    return const Center(
-      child: Padding(
-        padding: EdgeInsets.all(32),
-        child: Text(
-          'Qurilma profillari faqat Android platformasida ishlaydi.',
-          textAlign: TextAlign.center,
-        ),
+    final scheme = Theme.of(context).colorScheme;
+    final color = switch (status) {
+      ProfileVerificationStatus.verified => scheme.primary,
+      ProfileVerificationStatus.unsupported => scheme.tertiary,
+      ProfileVerificationStatus.incompatible => scheme.error,
+      ProfileVerificationStatus.untested => scheme.outline,
+    };
+    return Icon(Icons.circle, size: 12, color: color);
+  }
+}
+
+class _ProfilePreviewSheet extends StatelessWidget {
+  const _ProfilePreviewSheet({
+    required this.profile,
+    required this.onApply,
+    required this.onCopyUa,
+  });
+
+  final DeviceProfile profile;
+  final VoidCallback onApply;
+  final VoidCallback onCopyUa;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      minChildSize: 0.4,
+      maxChildSize: 0.92,
+      builder: (context, controller) => Column(
+        children: [
+          Expanded(
+            child: ListView(
+              controller: controller,
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              children: [
+                Row(
+                  children: [
+                    const HeroShape(icon: Icons.smartphone_rounded),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            profile.fullDeviceName,
+                            style: theme.textTheme.headlineSmall,
+                          ),
+                          const SizedBox(height: 8),
+                          _VerificationBadge(
+                            status: profile.verificationStatus,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (profile.verificationReason != null) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    profile.verificationReason!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                SettingsGroup(
+                  children: [
+                    _SpecRow('Ishlab chiqaruvchi', profile.manufacturer),
+                    _SpecRow('Model kodi', profile.deviceModel),
+                    _SpecRow('OS', profile.osLabel),
+                    _SpecRow(
+                      'Brauzer / Dvigatel',
+                      '${profile.browserLabel} (${profile.browserEngine.label})',
+                    ),
+                    _SpecRow(
+                      'Ekran / Viewport',
+                      '${profile.screenResolution.physicalLabel} px '
+                          '(CSS ${profile.screenResolution.viewportLabel})',
+                    ),
+                    _SpecRow('DPR', '${profile.dpr}x'),
+                    _SpecRow(
+                      'Sensor (Touch)',
+                      profile.touchCapabilities.hasTouch
+                          ? '${profile.touchCapabilities.formFactor.label}, '
+                                '${profile.touchCapabilities.maxTouchPoints} nuqta'
+                          : 'Yo‘q',
+                    ),
+                    _SpecRow(
+                      'Apparat (CPU/RAM)',
+                      '${profile.hardwareCapabilities.cpuCores} yadro · '
+                          '${profile.hardwareCapabilities.memoryGb} GB RAM',
+                    ),
+                    _SpecRow(
+                      'GPU',
+                      '${profile.hardwareCapabilities.gpuVendor} · '
+                          '${profile.hardwareCapabilities.gpuRenderer}',
+                    ),
+                    _SpecRow('Manba', profile.profileSource),
+                  ],
+                ),
+                const SettingsSectionHeader('User-Agent'),
+                SelectableText(
+                  profile.userAgent,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+            child: ExpressiveButtonGroup(
+              children: [
+                _SecondaryAction(
+                  icon: Icons.content_copy_rounded,
+                  label: 'UA nusxalash',
+                  onPressed: onCopyUa,
+                ),
+                FilledButton.icon(
+                  key: const ValueKey<String>('preview_apply_btn'),
+                  style: const ButtonStyle(
+                    minimumSize: WidgetStatePropertyAll(Size.fromHeight(56)),
+                  ),
+                  onPressed: onApply,
+                  icon: const Icon(Icons.check_rounded),
+                  label: const Text('Qo‘llash'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SpecRow extends StatelessWidget {
+  const _SpecRow(this.label, this.value);
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 128,
+            child: Text(
+              label,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          Expanded(child: Text(value, style: theme.textTheme.bodyMedium)),
+        ],
       ),
     );
   }
