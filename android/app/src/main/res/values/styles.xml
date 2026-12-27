@@ -1,18 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Theme applied to the Android Window while the process is starting when the OS's Dark Mode setting is off -->
-    <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
-        <!-- Show a splash screen on the activity. Automatically removed when
-             the Flutter engine draws its first frame -->
+    <!-- Material 3 Expressive in the dark blue scheme of the app. The colors
+         mirror the dark scheme in lib/ui/core/theme/browser_theme.dart. -->
+    <style name="Theme.MiniBrowser" parent="Theme.Material3Expressive.Dark.NoActionBar">
+        <item name="colorPrimary">#A8C7FA</item>
+        <item name="colorOnPrimary">#062E6F</item>
+        <item name="colorPrimaryContainer">#0842A0</item>
+        <item name="colorOnPrimaryContainer">#D3E3FD</item>
+        <item name="colorSecondary">#7FCFFF</item>
+        <item name="colorOnSecondary">#003355</item>
+        <item name="colorSecondaryContainer">#004A77</item>
+        <item name="colorOnSecondaryContainer">#C2E7FF</item>
+        <item name="colorTertiary">#6DD58C</item>
+        <item name="colorOnTertiary">#0A3818</item>
+        <item name="colorTertiaryContainer">#0F5223</item>
+        <item name="colorOnTertiaryContainer">#C4EED0</item>
+        <item name="colorError">#F2B8B5</item>
+        <item name="colorOnError">#601410</item>
+        <item name="colorErrorContainer">#8C1D18</item>
+        <item name="colorOnErrorContainer">#F9DEDC</item>
+        <item name="colorSurface">@color/surface</item>
+        <item name="colorOnSurface">#E0E5F0</item>
+        <item name="colorOnSurfaceVariant">#C0C7D5</item>
+        <item name="colorSurfaceDim">#0E131C</item>
+        <item name="colorSurfaceBright">#343C4B</item>
+        <item name="colorSurfaceContainerLowest">#090E16</item>
+        <item name="colorSurfaceContainerLow">#151B26</item>
+        <item name="colorSurfaceContainer">#1A212D</item>
+        <item name="colorSurfaceContainerHigh">#242C39</item>
+        <item name="colorSurfaceContainerHighest">#2F3745</item>
+        <item name="colorOutline">#8A919F</item>
+        <item name="colorOutlineVariant">#404755</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:windowBackground">@color/surface</item>
+    </style>
+
+    <!-- Shown while the process is starting, until Flutter draws its first
+         frame. -->
+    <style name="LaunchTheme" parent="Theme.MiniBrowser">
         <item name="android:windowBackground">@drawable/launch_background</item>
     </style>
-    <!-- Theme applied to the Android Window as soon as the process has started.
-         This theme determines the color of the Android Window while your
-         Flutter UI initializes, as well as behind your Flutter UI while its
-         running.
 
-         This Theme is only used starting with V2 of Flutter's Android embedding. -->
-    <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
-        <item name="android:windowBackground">?android:colorBackground</item>
-    </style>
+    <!-- Behind the Flutter UI from then on, and the theme of the native
+         dialogs opened by web pages. -->
+    <style name="NormalTheme" parent="Theme.MiniBrowser" />
 </resources>
