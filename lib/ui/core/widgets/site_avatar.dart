@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:mini_browser/ui/core/shapes/material_shape.dart';
 
-/// Circular site badge used wherever Chrome would show a favicon: shortcut
-/// tiles, history and bookmark rows, and tab cards.
+/// Site badge used wherever a favicon would go: shortcut tiles, history and
+/// bookmark rows, and tab cards. Every site keeps its own expressive shape
+/// and tone, derived from [label].
 ///
 /// Renders [icon] when given, otherwise the first letter of [label].
 class SiteAvatar extends StatelessWidget {
@@ -10,6 +12,7 @@ class SiteAvatar extends StatelessWidget {
     required this.label,
     this.size = 40,
     this.icon,
+    this.shape,
     this.backgroundColor,
     this.foregroundColor,
   });
@@ -18,36 +21,48 @@ class SiteAvatar extends StatelessWidget {
   final String label;
   final double size;
   final IconData? icon;
+  final MaterialShape? shape;
   final Color? backgroundColor;
   final Color? foregroundColor;
 
+  static String _withoutWww(String label) {
+    final text = label.trim().toLowerCase();
+    return text.startsWith('www.') ? text.substring(4) : text;
+  }
+
   static String monogramOf(String label) {
-    var text = label.trim();
-    if (text.toLowerCase().startsWith('www.')) text = text.substring(4);
+    final text = _withoutWww(label);
     return text.isEmpty ? '?' : text.characters.first.toUpperCase();
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final foreground = foregroundColor ?? scheme.onSurfaceVariant;
+    final seed = _withoutWww(label);
+    final tones = [
+      (scheme.primaryContainer, scheme.onPrimaryContainer),
+      (scheme.secondaryContainer, scheme.onSecondaryContainer),
+      (scheme.surfaceContainerHighest, scheme.primary),
+    ];
+    final (background, foreground) = tones[seed.length % tones.length];
 
     return Container(
       width: size,
       height: size,
       alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: backgroundColor ?? scheme.surfaceContainerHigh,
-        shape: BoxShape.circle,
+      decoration: ShapeDecoration(
+        color: backgroundColor ?? background,
+        shape: MaterialShapeBorder(shape ?? MaterialShape.badgeFor(seed)),
       ),
       child: icon != null
-          ? Icon(icon, size: size * 0.5, color: foreground)
+          ? Icon(icon, size: size * 0.5, color: foregroundColor ?? foreground)
           : Text(
               monogramOf(label),
+              textScaler: TextScaler.noScaling,
               style: TextStyle(
-                color: foreground,
+                color: foregroundColor ?? foreground,
                 fontSize: size * 0.42,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w700,
                 height: 1,
               ),
             ),

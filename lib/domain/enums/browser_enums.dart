@@ -17,11 +17,11 @@ enum BrowserLoadStatus {
 
 /// User-initiated navigation commands executed through [BrowserEngine].
 enum NavigationCommand {
-  back('Orqaga', Icons.arrow_back),
-  forward('Oldinga', Icons.arrow_forward),
-  reload('Yangilash', Icons.refresh),
-  stop("To'xtatish", Icons.close),
-  home('Bosh sahifa', Icons.home_outlined);
+  back('Orqaga', Icons.arrow_back_rounded),
+  forward('Oldinga', Icons.arrow_forward_rounded),
+  reload('Yangilash', Icons.refresh_rounded),
+  stop("To'xtatish", Icons.close_rounded),
+  home('Bosh sahifa', Icons.home_rounded);
 
   const NavigationCommand(this.label, this.icon);
 
@@ -31,10 +31,10 @@ enum NavigationCommand {
 
 /// Transport security classification derived from the active [Uri].
 enum ConnectionSecurity {
-  secure('Xavfsiz (HTTPS)', Icons.tune),
+  secure('Xavfsiz (HTTPS)', Icons.tune_rounded),
   insecure('Himoyalanmagan (HTTP)', Icons.warning_amber_rounded),
-  local('Mahalliy manzil', Icons.info_outline),
-  unknown("Yangi sahifa", Icons.search);
+  local('Mahalliy manzil', Icons.info_outline_rounded),
+  unknown("Yangi sahifa", Icons.search_rounded);
 
   const ConnectionSecurity(this.label, this.icon);
 
@@ -87,9 +87,9 @@ enum SearchEngine {
 
 /// Full-screen library pages reachable from the toolbar menu.
 enum BrowserLibrarySection {
-  bookmarks("Xatcho'plar", Icons.star_outline),
-  history('Tarix', Icons.history),
-  settings('Sozlamalar', Icons.settings_outlined);
+  bookmarks("Xatcho'plar", Icons.star_outline_rounded),
+  history('Tarix', Icons.history_rounded),
+  settings('Sozlamalar', Icons.settings_rounded);
 
   const BrowserLibrarySection(this.title, this.icon);
 
@@ -102,12 +102,12 @@ enum PrivacyMode {
   ephemeral(
     'Maxfiy rejim',
     'Cookie, kesh, localStorage va tarix saqlanmaydi',
-    Icons.shield_outlined,
+    Icons.shield_rounded,
   ),
   standard(
     'Oddiy rejim',
     'Tarix va cookie maʼlumotlari sessiya davomida saqlanadi',
-    Icons.public,
+    Icons.public_rounded,
   );
 
   const PrivacyMode(this.label, this.description, this.icon);
@@ -121,13 +121,13 @@ enum PrivacyMode {
 
 /// Overflow menu actions exposed by the browser toolbar.
 enum BrowserMenuOption {
-  newTab('Yangi oyna', Icons.add_box_outlined),
-  burnSession('Sessiyani tozalash', Icons.local_fire_department_outlined),
-  toggleBookmark("Xatcho'pga qo'shish / olish", Icons.star_outline),
-  openBookmarks("Xatcho'plar", Icons.star_outline),
-  openHistory('Tarix', Icons.history),
-  clearData("Brauzer ma'lumotlarini tozalash", Icons.delete_outline),
-  openSettings('Sozlamalar', Icons.settings_outlined);
+  newTab('Yangi oyna', Icons.add_box_rounded),
+  burnSession('Sessiyani tozalash', Icons.local_fire_department_rounded),
+  toggleBookmark("Xatcho'pga qo'shish / olish", Icons.star_outline_rounded),
+  openBookmarks("Xatcho'plar", Icons.star_outline_rounded),
+  openHistory('Tarix', Icons.history_rounded),
+  clearData("Brauzer ma'lumotlarini tozalash", Icons.delete_outline_rounded),
+  openSettings('Sozlamalar', Icons.settings_rounded);
 
   const BrowserMenuOption(this.label, this.icon);
 

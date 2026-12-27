@@ -1,19 +1,23 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mini_browser/domain/enums/browser_enums.dart';
 
-/// Chrome-style Material 3 design system: color tokens, component themes, and
-/// semantic helpers shared by every browser surface.
+/// Material 3 Expressive design system: color tokens, shapes, type, component
+/// themes, and semantic helpers shared by every browser surface.
 ///
-/// The palette is the neutral "Google Material 3" baseline Chrome ships when
-/// dynamic color is off: white/near-black surfaces, blue-tinted containers,
-/// and a single blue accent.
+/// The accents are Google's blue baseline. The dark scheme rests on navy
+/// surfaces, as Google's own apps do with a blue wallpaper.
 abstract final class BrowserTheme {
   /// Height of the top toolbar that hosts the omnibox.
-  static const double toolbarHeight = 56;
+  static const double toolbarHeight = 64;
 
-  /// Corner radius of grouped settings containers and content cards.
-  static const double cardRadius = 20;
+  /// Corner radii: large containers, rows between their neighbors in a
+  /// segmented group, and buttons while they are pressed.
+  static const double cardRadius = 24;
+  static const double joinRadius = 6;
+  static const double pressedRadius = 12;
+  static const double dialogRadius = 36;
 
   static const ColorScheme _lightScheme = ColorScheme(
     brightness: Brightness.light,
@@ -71,20 +75,20 @@ abstract final class BrowserTheme {
     onError: Color(0xFF601410),
     errorContainer: Color(0xFF8C1D18),
     onErrorContainer: Color(0xFFF9DEDC),
-    surface: Color(0xFF131314),
-    onSurface: Color(0xFFE3E3E3),
-    onSurfaceVariant: Color(0xFFC4C7C5),
-    surfaceDim: Color(0xFF131314),
-    surfaceBright: Color(0xFF37393B),
-    surfaceContainerLowest: Color(0xFF0E0E0E),
-    surfaceContainerLow: Color(0xFF1B1B1B),
-    surfaceContainer: Color(0xFF1E1F20),
-    surfaceContainerHigh: Color(0xFF282A2C),
-    surfaceContainerHighest: Color(0xFF333537),
-    outline: Color(0xFF8E918F),
-    outlineVariant: Color(0xFF444746),
-    inverseSurface: Color(0xFFE3E3E3),
-    onInverseSurface: Color(0xFF303030),
+    surface: Color(0xFF0E131C),
+    onSurface: Color(0xFFE0E5F0),
+    onSurfaceVariant: Color(0xFFC0C7D5),
+    surfaceDim: Color(0xFF0E131C),
+    surfaceBright: Color(0xFF343C4B),
+    surfaceContainerLowest: Color(0xFF090E16),
+    surfaceContainerLow: Color(0xFF151B26),
+    surfaceContainer: Color(0xFF1A212D),
+    surfaceContainerHigh: Color(0xFF242C39),
+    surfaceContainerHighest: Color(0xFF2F3745),
+    outline: Color(0xFF8A919F),
+    outlineVariant: Color(0xFF404755),
+    inverseSurface: Color(0xFFE0E5F0),
+    onInverseSurface: Color(0xFF2B313C),
     inversePrimary: Color(0xFF0B57D0),
     shadow: Color(0xFF000000),
     scrim: Color(0xFF000000),
@@ -95,18 +99,71 @@ abstract final class BrowserTheme {
 
   static ThemeData dark() => _build(_darkScheme);
 
+  /// Expressive type: the baseline scale with heavier headlines and labels.
+  static TextTheme _emphasized(TextTheme text) => text.copyWith(
+    displaySmall: text.displaySmall?.copyWith(
+      fontWeight: FontWeight.w600,
+      letterSpacing: -1,
+    ),
+    headlineLarge: text.headlineLarge?.copyWith(
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.6,
+    ),
+    headlineMedium: text.headlineMedium?.copyWith(
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.5,
+    ),
+    headlineSmall: text.headlineSmall?.copyWith(
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.3,
+    ),
+    titleLarge: text.titleLarge?.copyWith(
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.2,
+    ),
+    titleMedium: text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+    titleSmall: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+    labelLarge: text.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+  );
+
+  /// Buttons are pills that tighten into a rounded rectangle under the finger.
+  static final WidgetStateProperty<OutlinedBorder> _pressMorph =
+      WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.pressed)
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(pressedRadius),
+              )
+            : const StadiumBorder(),
+      );
+
   static ThemeData _build(ColorScheme scheme) {
     final base = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       brightness: scheme.brightness,
     );
-    final text = base.textTheme;
+    final text = _emphasized(base.textTheme);
+    final buttonStyle = ButtonStyle(
+      minimumSize: const WidgetStatePropertyAll(Size(64, 48)),
+      padding: const WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: 20),
+      ),
+      textStyle: WidgetStatePropertyAll(text.labelLarge),
+      shape: _pressMorph,
+    );
 
     return base.copyWith(
+      textTheme: text,
       scaffoldBackgroundColor: scheme.surface,
       canvasColor: scheme.surface,
       dividerColor: scheme.outlineVariant,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       appBarTheme: AppBarTheme(
         backgroundColor: scheme.surface,
         foregroundColor: scheme.onSurface,
@@ -116,12 +173,7 @@ abstract final class BrowserTheme {
         centerTitle: false,
         toolbarHeight: toolbarHeight,
         systemOverlayStyle: systemOverlayStyle(scheme),
-        titleTextStyle: text.titleLarge?.copyWith(
-          color: scheme.onSurface,
-          fontSize: 20,
-          fontWeight: FontWeight.w400,
-        ),
-        iconTheme: IconThemeData(color: scheme.onSurfaceVariant),
+        iconTheme: IconThemeData(color: scheme.onSurface),
         actionsIconTheme: IconThemeData(color: scheme.onSurfaceVariant),
       ),
       iconTheme: IconThemeData(color: scheme.onSurfaceVariant),
@@ -129,21 +181,15 @@ abstract final class BrowserTheme {
         style: IconButton.styleFrom(
           foregroundColor: scheme.onSurfaceVariant,
           disabledForegroundColor: scheme.onSurface.withValues(alpha: 0.38),
-        ),
+        ).copyWith(shape: _pressMorph),
       ),
       popupMenuTheme: PopupMenuThemeData(
-        color: scheme.surfaceContainer,
+        color: scheme.surfaceContainerHigh,
         surfaceTintColor: Colors.transparent,
         elevation: 3,
         shadowColor: scheme.shadow,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        textStyle: text.bodyLarge?.copyWith(color: scheme.onSurface),
-        labelTextStyle: WidgetStateProperty.resolveWith(
-          (states) => text.bodyLarge?.copyWith(
-            color: states.contains(WidgetState.disabled)
-                ? scheme.onSurface.withValues(alpha: 0.38)
-                : scheme.onSurface,
-          ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(cardRadius),
         ),
         iconColor: scheme.onSurfaceVariant,
       ),
@@ -153,66 +199,84 @@ abstract final class BrowserTheme {
         space: 1,
       ),
       listTileTheme: ListTileThemeData(
-        minVerticalPadding: 12,
+        minVerticalPadding: 14,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
         iconColor: scheme.onSurfaceVariant,
-        titleTextStyle: text.bodyLarge?.copyWith(color: scheme.onSurface),
+        titleTextStyle: text.bodyLarge?.copyWith(
+          color: scheme.onSurface,
+          fontWeight: FontWeight.w500,
+        ),
         subtitleTextStyle: text.bodyMedium?.copyWith(
           color: scheme.onSurfaceVariant,
         ),
       ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(64, 40),
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          shape: const StadiumBorder(),
+      switchTheme: SwitchThemeData(
+        thumbIcon: WidgetStateProperty.resolveWith(
+          (states) => Icon(
+            states.contains(WidgetState.selected)
+                ? Icons.check_rounded
+                : Icons.close_rounded,
+            color: states.contains(WidgetState.selected)
+                ? scheme.onPrimaryContainer
+                : scheme.surfaceContainerHighest,
+          ),
         ),
       ),
+      filledButtonTheme: FilledButtonThemeData(style: buttonStyle),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          minimumSize: const Size(64, 40),
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          shape: const StadiumBorder(),
-          side: BorderSide(color: scheme.outline),
+        style: buttonStyle.copyWith(
+          side: WidgetStatePropertyAll(
+            BorderSide(color: scheme.outlineVariant),
+          ),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          minimumSize: const Size(48, 40),
-          shape: const StadiumBorder(),
+        style: buttonStyle.copyWith(
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 16),
+          ),
         ),
       ),
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: scheme.primaryContainer,
         foregroundColor: scheme.onPrimaryContainer,
         elevation: 3,
-        highlightElevation: 3,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        highlightElevation: 1,
+        extendedPadding: const EdgeInsets.symmetric(horizontal: 24),
+        extendedTextStyle: text.titleMedium,
+        extendedSizeConstraints: const BoxConstraints.tightFor(height: 64),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
       ),
       chipTheme: ChipThemeData(
-        backgroundColor: scheme.surface,
-        selectedColor: scheme.secondaryContainer,
-        side: BorderSide(color: scheme.outline),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        labelStyle: text.labelLarge?.copyWith(color: scheme.onSurfaceVariant),
-        secondaryLabelStyle: text.labelLarge?.copyWith(
-          color: scheme.onSecondaryContainer,
+        color: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? scheme.primary
+              : scheme.surfaceContainerHigh,
+        ),
+        side: BorderSide.none,
+        shape: const _ChipShape(),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+        labelStyle: text.labelLarge?.copyWith(
+          color: WidgetStateColor.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? scheme.onPrimary
+                : scheme.onSurfaceVariant,
+          ),
         ),
         iconTheme: IconThemeData(color: scheme.primary, size: 18),
         showCheckmark: true,
-        checkmarkColor: scheme.onSecondaryContainer,
+        checkmarkColor: scheme.onPrimary,
       ),
       inputDecorationTheme: InputDecorationTheme(
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
-          borderSide: BorderSide(color: scheme.outline),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
-          borderSide: BorderSide(color: scheme.outline),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(8),
-          borderSide: BorderSide(color: scheme.primary, width: 2),
+        filled: true,
+        fillColor: scheme.surfaceContainerHigh,
+        hintStyle: text.bodyLarge?.copyWith(color: scheme.onSurfaceVariant),
+        prefixIconColor: scheme.onSurfaceVariant,
+        suffixIconColor: scheme.onSurfaceVariant,
+        border: _inputBorder(BorderSide.none),
+        enabledBorder: _inputBorder(BorderSide.none),
+        focusedBorder: _inputBorder(
+          BorderSide(color: scheme.primary, width: 2),
         ),
       ),
       snackBarTheme: SnackBarThemeData(
@@ -220,42 +284,57 @@ abstract final class BrowserTheme {
         backgroundColor: scheme.inverseSurface,
         contentTextStyle: text.bodyMedium?.copyWith(
           color: scheme.onInverseSurface,
+          fontWeight: FontWeight.w500,
         ),
         actionTextColor: scheme.inversePrimary,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        insetPadding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        insetPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       ),
-      dialogTheme: DialogThemeData(
-        backgroundColor: scheme.surfaceContainerHigh,
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: scheme.surfaceContainerLow,
+        modalBackgroundColor: scheme.surfaceContainerLow,
+        modalBarrierColor: scrim(scheme),
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-      ),
-      menuTheme: MenuThemeData(
-        style: MenuStyle(
-          backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainer),
-          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-          elevation: const WidgetStatePropertyAll(3),
-          shape: WidgetStatePropertyAll(
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        dragHandleColor: scheme.outline,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(dialogRadius),
           ),
         ),
       ),
-      progressIndicatorTheme: ProgressIndicatorThemeData(
-        color: scheme.primary,
-        linearTrackColor: scheme.primary.withValues(alpha: 0.2),
+      dialogTheme: DialogThemeData(
+        backgroundColor: scheme.surfaceContainerHigh,
+        barrierColor: scrim(scheme),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(dialogRadius),
+        ),
       ),
       tooltipTheme: TooltipThemeData(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: scheme.inverseSurface,
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: BorderRadius.circular(10),
         ),
         textStyle: text.bodySmall?.copyWith(color: scheme.onInverseSurface),
       ),
     );
   }
 
+  static OutlineInputBorder _inputBorder(BorderSide side) => OutlineInputBorder(
+    borderRadius: BorderRadius.circular(cardRadius),
+    borderSide: side,
+  );
+
+  /// Dims the page behind dialogs, menus, and sheets with a navy tint.
+  static Color scrim(ColorScheme scheme) => Color.lerp(
+    scheme.scrim,
+    const Color(0xFF041E49),
+    0.35,
+  )!.withValues(alpha: 0.6);
+
   /// Status and navigation bar styling that blends system bars into the
-  /// toolbar surface, as Chrome does.
+  /// page surface.
   static SystemUiOverlayStyle systemOverlayStyle(ColorScheme scheme) {
     final isDark = scheme.brightness == Brightness.dark;
     final iconBrightness = isDark ? Brightness.light : Brightness.dark;
@@ -263,7 +342,8 @@ abstract final class BrowserTheme {
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: iconBrightness,
       statusBarBrightness: scheme.brightness,
-      systemNavigationBarColor: scheme.surface,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarContrastEnforced: false,
       systemNavigationBarIconBrightness: iconBrightness,
       systemNavigationBarDividerColor: Colors.transparent,
     );
@@ -275,14 +355,14 @@ abstract final class BrowserTheme {
   /// Page background behind grouped containers (settings, history, …).
   static Color groupedBackground(ColorScheme scheme) =>
       scheme.brightness == Brightness.light
-          ? scheme.surfaceContainer
-          : scheme.surface;
+      ? scheme.surfaceContainer
+      : scheme.surface;
 
   /// Fill of a grouped container resting on [groupedBackground].
   static Color groupedCard(ColorScheme scheme) =>
       scheme.brightness == Brightness.light
-          ? scheme.surface
-          : scheme.surfaceContainer;
+      ? scheme.surface
+      : scheme.surfaceContainer;
 
   /// Tint of the omnibox status icon. Chrome keeps secure and neutral states
   /// muted and reserves color for the "not secure" warning.
@@ -294,8 +374,22 @@ abstract final class BrowserTheme {
       ConnectionSecurity.insecure => colorScheme.error,
       ConnectionSecurity.secure ||
       ConnectionSecurity.local ||
-      ConnectionSecurity.unknown =>
-        colorScheme.onSurfaceVariant,
+      ConnectionSecurity.unknown => colorScheme.onSurfaceVariant,
     };
   }
+}
+
+/// Chips are rounded rectangles that turn into a pill when selected.
+class _ChipShape extends RoundedRectangleBorder
+    implements WidgetStateOutlinedBorder {
+  const _ChipShape()
+    : super(borderRadius: const BorderRadius.all(Radius.circular(12)));
+
+  @override
+  OutlinedBorder resolve(Set<WidgetState> states) =>
+      states.contains(WidgetState.selected)
+      ? const StadiumBorder()
+      : const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(12)),
+        );
 }
