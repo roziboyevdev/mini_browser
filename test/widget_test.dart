@@ -17,7 +17,6 @@ void main() {
       bookmarkRepository: InMemoryBookmarkRepository(),
       historyRepository: InMemoryHistoryRepository(),
       settingsRepository: InMemorySettingsRepository(),
-      deviceProfileRepository: InMemoryDeviceProfileRepository(),
       externalLinkLauncher: FakeExternalLinkLauncher(),
     );
   }
